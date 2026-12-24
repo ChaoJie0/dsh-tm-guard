@@ -25,6 +25,19 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **Here-strings, `env -C`, `$PWD`, `find -exec`, `cd` in `case`/sourced bodies, symlink
+  cache (L5-b r9).** The eighth review round read the same 12-byte fixture past the r8
+  rules; each carrier is now resolved instead of assumed. `3<<< '…'` on a numbered fd is
+  treated as inline code (a plain `<<`/`<<-` heredoc on an fd fails closed);
+  `env -C DIR` / `env --chdir=DIR` sets the working directory for the wrapped command
+  (an unresolvable value fails closed); `$PWD`, `${PWD}` and `$(pwd)` are substituted from
+  the tracked `cd` in every segment, including `$PWD/../…`; a path-shaped program named by
+  `find -exec`/`-execdir`/`-ok`/`-okdir` has its `#!` body scanned like any script operand;
+  and a `cd` inside a `case` arm or a sourced `if`/`case`/`while` body is tracked like a
+  top-level one. Canonical-path caching now keys on the identity (device, inode, mtime) of
+  the directory owning the last name, so a retargeted symlink cannot be served the earlier
+  answer, and each path is canonicalised once per classification (perf gate: 1.31 ms/op
+  strict, ceiling 2.5).
 - **Script operands, stdin and symlinks (L5-b r6).** A script is now selected
   the way the shell selects it: option values (`-o pipefail`, `-O extglob`,
   `-W ignore`) are skipped, input redirection and `/dev/stdin` are followed, and

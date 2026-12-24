@@ -15,7 +15,7 @@
  */
 
 import { basename, dirname, join, resolve } from 'node:path'
-import { lstatSync, realpathSync, statSync, readFileSync } from 'node:fs'
+import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 
 export type OpCategory =
   | 'read'
@@ -1930,13 +1930,23 @@ const FILE_READER =
  * with no glob characters, are propagated. Everything still variable afterwards
  * goes to findUnresolvedDynamicPath.
  */
-export function resolveStaticallyKnown(command: string, cwd: string = process.cwd()): string {
-  let s = command
-  s = s.replace(/\$\(\s*pwd\s*\)/g, cwd)
-  s = s.replace(/`\s*pwd\s*`/g, cwd)
-  s = s.replace(/\$\{PWD\}/g, cwd)
-  s = s.replace(/\$PWD(?![A-Za-z0-9_{])/g, cwd)
+/** The working directory of the command being classified. Set by
+ *  `classifyBashCommand` from the caller (tool arguments), never assumed to be
+ *  the host process cwd: a session runs tools in its own workspace. */
+let ACTIVE_CWD: string = process.cwd()
 
+export function resolveStaticallyKnown(command: string, cwd: string = ACTIVE_CWD): string {
+  // `$PWD` is not the caller's cwd once the line has moved: `cd /d && cat
+  // $PWD/x` reads in /d. The substitution therefore tracks `cd` per segment.
+  let curCwd = cwd
+  const substPwd = (text: string): string =>
+    text
+      .replace(/\$\(\s*pwd\s*\)/g, () => curCwd)
+      .replace(/`\s*pwd\s*`/g, () => curCwd)
+      .replace(/\$\{PWD\}/g, () => curCwd)
+      .replace(/\$PWD(?![A-Za-z0-9_{])/g, () => curCwd)
+
+  const s = command
   const bindings = new Map<string, string>()
   const applyBindings = (text: string): string => {
     if (bindings.size === 0) return text
@@ -1951,7 +1961,7 @@ export function resolveStaticallyKnown(command: string, cwd: string = process.cw
   const resolved: string[] = []
   for (const part of parts) {
     if (/^[;&|\n]+$/.test(part)) { resolved.push(part); continue }
-    let seg = applyBindings(part)
+    let seg = applyBindings(substPwd(part))
     // Leading assignments only: `F=/x`, `export F=/x`, `F=/x cmd`.
     let rest = seg
     let m: RegExpExecArray | null
@@ -1960,6 +1970,16 @@ export function resolveStaticallyKnown(command: string, cwd: string = process.cw
       const value = m[2].replace(/^['"]|['"]$/g, '')
       if (!/[$`(*?[]/.test(value)) bindings.set(m[1], value)
       rest = rest.slice(m[0].length)
+    }
+    // A plain `cd DIR` moves the directory every later `$PWD` names.
+    const cd = /^\s*(?:(?:builtin|command|exec)\s+)?cd\s+(?:-{1,2}\S+\s+)*(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/.exec(rest)
+    if (cd) {
+      const target = cd[1] ?? cd[2] ?? cd[3] ?? ''
+      if (target && target !== '-' && !/[$`]/.test(target)) {
+        curCwd = target.startsWith('/')
+          ? target.replace(/\/+$/, '') || '/'
+          : `${curCwd.replace(/\/+$/, '')}/${target}`
+      }
     }
     resolved.push(applyBindings(seg))
   }
@@ -2503,9 +2523,12 @@ function collapseDotDot(p: string): string {
 
 function denyHitFor(paths: string[], denyReadPaths: string[]): string | null {
   if (denyReadPaths.length === 0) return null
-  const prefixes = denyReadPaths.map((p) => normalizeForMatch(expandHome(p)))
+  // Both sides are canonicalised: `$PWD`/`$(pwd)` expand to the realpath
+  // (`/private/tmp/…`) while the deny list is written as `/tmp/…`, and a
+  // symlinked directory is the same directory as its target.
+  const prefixes = canonPrefixes(denyReadPaths)
   for (const p of paths) {
-    const abs = normalizeForMatch(toAbsolute(p))
+    const abs = canonicalForCompare(normalizeForMatch(toAbsolute(p)))
     for (const pref of prefixes) {
       if (abs === pref || abs.startsWith(pref + '/')) return p
     }
@@ -8241,29 +8264,78 @@ function shellToAbsolute(text: string, cwd: string): string {
 }
 
 /** `/private/tmp` (macOS realpath) and `/tmp` must compare equal. */
-const CANON_CACHE = new Map<string, string>()
+const PRIVATE_PREFIX = /^\/private(?=\/)/
 
-/** Resolve the deepest existing ancestor, then re-attach the missing tail. */
-function realBestEffort(p: string): string {
-  const cached = CANON_CACHE.get(p)
-  if (cached !== undefined) return cached
-  let cur = p
+interface CanonEntry { value: string; parent: string; sig: string }
+const CANON_CACHE = new Map<string, CanonEntry>()
+/** Canonical forms already resolved during the current classification. */
+let CANON_PER_CALL: Map<string, string> | null = null
+
+/**
+ * Identity of a directory: device, inode and mtime. A directory's mtime moves
+ * whenever an entry in it is created, removed or replaced -- the only way a
+ * name below it can start or stop being a symlink -- so one stat of the owning
+ * directory is a sound freshness token for the names under it.
+ */
+function dirSignature(dir: string): string | null {
+  const st = statSync(dir, { throwIfNoEntry: false })
+  if (st === undefined) return null
+  return `${st.dev}:${st.ino}:${st.mtimeMs}`
+}
+
+/** Deepest existing ancestor of p (p itself when it exists), plus missing tail. */
+function deepestExisting(p: string): { cur: string; tail: string[] } {
   const tail: string[] = []
-  let out = p
+  let cur = p
   for (let guard = 0; guard < 64; guard++) {
-    try {
-      out = join(realpathSync(cur), ...tail.slice().reverse())
-      break
-    } catch {
-      const up = dirname(cur)
-      if (up === cur) break
-      tail.push(basename(cur))
-      cur = up
+    const st = statSync(cur, { throwIfNoEntry: false })
+    if (st !== undefined) return { cur, tail }
+    const up = dirname(cur)
+    if (up === cur) break
+    tail.push(basename(cur))
+    cur = up
+  }
+  return { cur: '/', tail }
+}
+
+/**
+ * Resolve a path the way the filesystem would, tolerating components that do
+ * not exist. Cached per path, keyed by the identity of the directory that owns
+ * its last name, so a retargeted symlink cannot serve a stale answer.
+ */
+function realBestEffort(p: string): string {
+  const memo = CANON_PER_CALL
+  if (memo !== null) {
+    const hit = memo.get(p)
+    if (hit !== undefined) return hit
+  }
+
+  const known = CANON_CACHE.get(p)
+  if (known !== undefined) {
+    const sig = dirSignature(known.parent)
+    if (sig !== null && sig === known.sig) {
+      memo?.set(p, known.value)
+      return known.value
     }
   }
-  out = out.replace(/^\/private(?=\/)/, '').toLowerCase()
-  if (CANON_CACHE.size > 8192) CANON_CACHE.clear()
-  CANON_CACHE.set(p, out)
+
+  const { cur: base, tail } = deepestExisting(p)
+  // Watch the directory that owns the last existing name: when p exists that
+  // is its own parent, so replacing p itself is seen on the next call.
+  const parent = tail.length === 0 ? dirname(base) : base
+  let out = p
+  try {
+    out = join(realpathSync(base), ...tail.slice().reverse())
+  } catch {
+    out = p
+  }
+  out = out.replace(PRIVATE_PREFIX, '').toLowerCase()
+  const sig = dirSignature(parent)
+  if (sig !== null) {
+    if (CANON_CACHE.size > 8192) CANON_CACHE.clear()
+    CANON_CACHE.set(p, { value: out, parent, sig })
+  }
+  memo?.set(p, out)
   return out
 }
 
@@ -8273,6 +8345,26 @@ function realBestEffort(p: string): string {
  */
 function canonicalForCompare(p: string): string {
   return realBestEffort(p)
+}
+
+/** Canonical deny prefixes, memoised per deny list (a config-level array). */
+const CANON_PREFIXES = new WeakMap<string[], string[]>()
+function canonPrefixes(denyReadPaths: string[]): string[] {
+  const hit = CANON_PREFIXES.get(denyReadPaths)
+  if (hit) return hit
+  const out = denyReadPaths.map((p) => canonicalForCompare(normalizeForMatch(expandHome(p))))
+  CANON_PREFIXES.set(denyReadPaths, out)
+  return out
+}
+
+/** Canonical cwd, memoised for the cwd in use. */
+let CWD_CANON_IN = ''
+let CWD_CANON_OUT = ''
+function canonCwd(cwd: string): string {
+  if (cwd === CWD_CANON_IN) return CWD_CANON_OUT
+  CWD_CANON_OUT = canonicalForCompare(normalizeForMatch(cwd))
+  CWD_CANON_IN = cwd
+  return CWD_CANON_OUT
 }
 
 /** The first character the shell would expand as a glob/brace, if any. */
@@ -8319,22 +8411,42 @@ function cleanWord(text: string): string {
 /**
  * `bash < f`, `bash 0< f`, `bash 3<f`, `source /dev/fd/3 3< f`: the script is
  * whatever the redirect feeds, so read the redirects, not just the operand.
+ * `3<<<'code'` feeds the same fd from a here-string and `3<<EOF` from a
+ * here-document; both are tracked per fd.
  */
-function stdinRedirects(toks: ShellTok[]): Map<string, string> {
-  const out = new Map<string, string>()
+interface StdinSources {
+  files: Map<string, string>
+  hereStrings: Map<string, string>
+  heredocs: Set<string>
+}
+
+function stdinSources(toks: ShellTok[]): StdinSources {
+  const files = new Map<string, string>()
+  const hereStrings = new Map<string, string>()
+  const heredocs = new Set<string>()
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i].text
-    if (t.startsWith('<<')) continue
+    const hereString = /^(\d*)<<<(.*)$/.exec(t)
+    if (hereString) {
+      const payload = hereString[2] || cleanWord(toks[i + 1]?.text ?? '')
+      if (payload) hereStrings.set(hereString[1] || '0', payload)
+      continue
+    }
+    const hereDoc = /^(\d*)<<-?/.exec(t)
+    if (hereDoc) {
+      heredocs.add(hereDoc[1] || '0')
+      continue
+    }
     const spaced = /^(\d*)<$/.exec(t)
     if (spaced) {
       const next = toks[i + 1]
-      if (next) out.set(spaced[1] || '0', cleanWord(next.text))
+      if (next) files.set(spaced[1] || '0', cleanWord(next.text))
       continue
     }
     const glued = /^(\d*)<(.+)$/.exec(t)
-    if (glued) out.set(glued[1] || '0', cleanWord(glued[2]))
+    if (glued) files.set(glued[1] || '0', cleanWord(glued[2]))
   }
-  return out
+  return { files, hereStrings, heredocs }
 }
 
 /** A script body is adjudicated like inline `-c` code: anything the shell would
@@ -8364,18 +8476,21 @@ function sourceCdEffect(p: string, cur: string | null): string | null {
   }
   if (/\b(?:pushd|popd|cd\s+-)\b/.test(body)) return null
   let at = cur
+  // A sourced script's `cd` counts wherever it sits: at the head of a command,
+  // but also inside `if`/`case`/`while` bodies in the same script.
   for (const seg of shellSegments(stripHeredocBodies(body))) {
     const toks = shellWords(seg).filter((t) => t.text !== '')
-    let i = 0
-    while (i < toks.length && /^[({!]+$/.test(toks[i].text)) i++
-    if (i < toks.length && LOCAL_PREFIX_WORDS.has(toks[i].text.toLowerCase())) i++
-    if (i >= toks.length || cleanWord(toks[i].text).toLowerCase() !== 'cd') continue
-    let j = i + 1
-    while (j < toks.length && toks[j].text.startsWith('-') && toks[j].text !== '-') j++
-    const target = cleanWord(toks[j]?.text ?? '')
-    if (!target || target === '-' || /\$/.test(target)) return null
-    if (at === null && !target.startsWith('/') && !target.startsWith('~')) return null
-    at = canonicalForCompare(shellToAbsolute(target, at ?? '/'))
+    for (let i = 0; i < toks.length; i++) {
+      let ci = i
+      if (LOCAL_PREFIX_WORDS.has(toks[ci]?.text.toLowerCase() ?? '')) ci++
+      if (cleanWord(toks[ci]?.text ?? '').toLowerCase() !== 'cd') continue
+      let j = ci + 1
+      while (j < toks.length && toks[j].text.startsWith('-') && toks[j].text !== '-') j++
+      const target = cleanWord(toks[j]?.text ?? '')
+      if (!target || target === '-' || /\$/.test(target)) return null
+      if (at === null && !target.startsWith('/') && !target.startsWith('~')) return null
+      at = canonicalForCompare(shellToAbsolute(target, at ?? '/'))
+    }
   }
   return at
 }
@@ -8393,21 +8508,46 @@ function sourceCdEffect(p: string, cur: string | null): string | null {
 function detectShellBoundaryViolation(
   rawCommand: string,
   denyReadPaths: string[],
-  cwd = process.cwd(),
+  cwd = ACTIVE_CWD,
   depth = 0,
 ): { reason: string; mutates: boolean } | null {
   if (depth > 8) {
     return { reason: 'payload nests deeper than 8 levels; it cannot be verified statically', mutates: false }
   }
   if (process.env.TMDBG) console.error('[dbg] boundary', JSON.stringify(rawCommand), cwd)
-  const prefixes = denyReadPaths.map((p) => canonicalForCompare(normalizeForMatch(expandHome(p))))
-  const cwdCanon = canonicalForCompare(normalizeForMatch(cwd))
+  const prefixes = canonPrefixes(denyReadPaths)
+  const cwdCanon = canonCwd(cwd)
   const resolvesToSensitive = (abs: string): boolean =>
     prefixes.some((pref) => abs === pref || abs.startsWith(pref + '/'))
   const containsSensitive = (abs: string): boolean =>
     prefixes.some((pref) => pref === abs || pref.startsWith(abs + '/'))
-  const canonAbs = (text: string, base: string): string =>
-    canonicalForCompare(shellToAbsolute(cleanWord(text), base))
+  const canonAbs = (text: string, base: string): string => {
+    // `$PWD` is this directory, so it can be resolved here rather than left
+    // opaque: `cd /d && cat $PWD/../x` does read /d/../x.
+    const expanded = cleanWord(text)
+      .replace(/\$\(\s*pwd\s*\)/g, () => base)
+      .replace(/`\s*pwd\s*`/g, () => base)
+      .replace(/\$\{PWD\}/g, () => base)
+      .replace(/\$PWD(?![A-Za-z0-9_{])/g, () => base)
+    return canonicalForCompare(shellToAbsolute(expanded, base))
+  }
+
+  /** A script operand, wherever it comes from, is read and adjudicated. */
+  const scanScriptOperand = (
+    text: string,
+    base: string | null,
+  ): { reason: string; mutates: boolean } | null => {
+    const t = cleanWord(text)
+    if (STDIN_PSEUDO.has(t)) return null
+    if (base === null && !/^(?:\/|~)/.test(t)) {
+      return { reason: `script ${t} is relative and the working directory is not statically known`, mutates: false }
+    }
+    const abs = canonAbs(t, base ?? '/')
+    if (resolvesToSensitive(abs)) return { reason: `script ${t} is a sensitive path`, mutates: false }
+    const why = scanScriptFile(abs, denyReadPaths, base ?? cwdCanon, depth)
+    if (why) return { reason: why, mutates: false }
+    return null
+  }
 
   let cur: string | null = cwdCanon
   const vars = new Map<string, string>()
@@ -8451,23 +8591,17 @@ function detectShellBoundaryViolation(
     if (!headTok) continue
     const verb = cleanWord(headTok.text).split('/').pop()!.toLowerCase()
 
-    // `cd`/`pushd` — with options, `builtin`, subshell or a local variable —
-    // changes what every later relative path means. Unknown -> null.
-    let ci = head
-    if (LOCAL_PREFIX_WORDS.has((toks[ci]?.text ?? '').toLowerCase())) ci++
-    const cdVerb = cleanWord(toks[ci]?.text ?? '').toLowerCase()
-    if (cdVerb === 'popd') {
-      cur = null
-      continue
-    }
-    if (cdVerb === 'cd' || cdVerb === 'pushd') {
+    /** The directory a `cd`/`pushd` at `idx` moves to: undefined = not one. */
+    const cdTargetAt = (idx: number): string | null | undefined => {
+      let ci = idx
+      if (LOCAL_PREFIX_WORDS.has((toks[ci]?.text ?? '').toLowerCase())) ci++
+      const cdVerb = cleanWord(toks[ci]?.text ?? '').toLowerCase()
+      if (cdVerb !== 'cd' && cdVerb !== 'pushd' && cdVerb !== 'popd') return undefined
+      if (cdVerb === 'popd') return null
       let j = ci + 1
       while (j < toks.length && toks[j].text.startsWith('-') && toks[j].text !== '-') j++
       const rawTarget = cleanWord(toks[j]?.text ?? '')
-      if (!rawTarget || rawTarget === '-') {
-        cur = null
-        continue
-      }
+      if (!rawTarget || rawTarget === '-') return null
       let unresolved = false
       const expanded = rawTarget.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g,
         (_m, a: string | undefined, b: string | undefined) => {
@@ -8478,13 +8612,49 @@ function detectShellBoundaryViolation(
           }
           return v
         })
-      if (unresolved || /\$/.test(expanded)) {
-        cur = null
-        continue
-      }
-      if (cur === null && !expanded.startsWith('/') && !expanded.startsWith('~')) continue
-      cur = canonAbs(expanded, cur ?? '/')
+      if (unresolved || /\$/.test(expanded)) return null
+      if (cur === null && !expanded.startsWith('/') && !expanded.startsWith('~')) return cur
+      return canonAbs(expanded, cur ?? '/')
+    }
+
+    // `cd`/`pushd` — with options, `builtin`, subshell or a local variable —
+    // changes what every later relative path means. Unknown -> null.
+    const headCd = cdTargetAt(head)
+    if (headCd !== undefined) {
+      cur = headCd
       continue
+    }
+
+    // A `case` branch (`case x in x) cd DIR;; esac`) keeps its `cd` inside the
+    // same segment: it still moves the shell before the next segment runs.
+    if (toks.some((t) => t.text === 'case' || t.text === 'esac' || /\)$/.test(t.text))) {
+      for (let k = 0; k < toks.length; k++) {
+        const next = cdTargetAt(k)
+        if (next !== undefined) cur = next
+      }
+    }
+
+    // `env -C DIR cmd` / `env --chdir DIR cmd` runs cmd in DIR. The change is
+    // scoped to that command, so it only rebases this segment.
+    let base = cur
+    if (verb === 'env') {
+      const envToks = toks.slice(head + 1)
+      for (let k = 0; k < envToks.length; k++) {
+        const t = envToks[k]
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t.text)) continue
+        if (t.text === '-C' || t.text === '--chdir' || t.text === '--directory') {
+          const raw = cleanWord(envToks[k + 1]?.text ?? '')
+          base = raw && !/\$/.test(raw) ? canonAbs(raw, cur ?? '/') : null
+          break
+        }
+        const glued = /^(?:-C|--chdir=|--directory=)(.+)$/.exec(t.text)
+        if (glued) {
+          base = /\$/.test(glued[1]) ? null : canonAbs(glued[1], cur ?? '/')
+          break
+        }
+        if (t.text.startsWith('-')) continue
+        break
+      }
     }
 
     // `echo`/`printf` CONTENT names no file, so a path-looking string there is
@@ -8498,7 +8668,7 @@ function detectShellBoundaryViolation(
         if (scanCodeForSensitivePaths(inner, denyReadPaths).length > 0) {
           return { reason: `echo content runs a command that references a sensitive path`, mutates: false }
         }
-        const nested = detectShellBoundaryViolation(inner, denyReadPaths, cur ?? cwdCanon, depth + 1)
+        const nested = detectShellBoundaryViolation(inner, denyReadPaths, base ?? cwdCanon, depth + 1)
         if (nested) return nested
       }
       continue
@@ -8515,7 +8685,7 @@ function detectShellBoundaryViolation(
         const probe = payload.replace(/\$\d+|\$[#@*?]/g, '{}')
         const why = unverifiablePayload(probe, denyReadPaths)
         if (why) return { reason: `shell -c ${why}; it cannot be verified statically`, mutates: false }
-        const nested = detectShellBoundaryViolation(payload, denyReadPaths, cur ?? cwdCanon, depth + 1)
+        const nested = detectShellBoundaryViolation(payload, denyReadPaths, base ?? cwdCanon, depth + 1)
         if (nested) return nested
       }
     }
@@ -8529,7 +8699,7 @@ function detectShellBoundaryViolation(
       if (!payload) continue
       const why = unverifiablePayload(payload, denyReadPaths)
       if (why) return { reason: `here-string payload ${why}`, mutates: false }
-      const nested = detectShellBoundaryViolation(payload, denyReadPaths, cur ?? cwdCanon, depth + 1)
+      const nested = detectShellBoundaryViolation(payload, denyReadPaths, base ?? cwdCanon, depth + 1)
       if (nested) return nested
       if (expandableGlob({ text: payload, raw: payload, quoted: false, mask: payload.split('').map(() => false) })) {
         return { reason: 'here-string payload is expanded by the shell (glob/brace)', mutates: false }
@@ -8544,8 +8714,8 @@ function detectShellBoundaryViolation(
       const sources = name === 'source' || name === '.'
       if (!sources && !SHELL_VERBS.has(name) && !INTERP_VERBS.has(name)) continue
       const rest = toks.slice(i + 1)
-      const redirects = stdinRedirects(rest)
-      const redir = redirects.get('0') ?? null
+      const stdin = stdinSources(rest)
+      const redir = stdin.files.get('0') ?? null
       let opTok: ShellTok | null = null
       let codeTok: string | null = null
       for (let j = 0; j < rest.length; j++) {
@@ -8568,32 +8738,37 @@ function detectShellBoundaryViolation(
         const probe = codeTok.replace(/\$\d+|\$[#@*?]/g, '{}')
         const why = unverifiablePayload(probe, denyReadPaths)
         if (why) return { reason: `${name} -c ${why}; it cannot be verified statically`, mutates: false }
-        const nested = detectShellBoundaryViolation(codeTok, denyReadPaths, cur ?? cwdCanon, depth + 1)
+        const nested = detectShellBoundaryViolation(codeTok, denyReadPaths, base ?? cwdCanon, depth + 1)
         if (nested) return nested
         continue
       }
-      const scanOne = (text: string): { reason: string; mutates: boolean } | null => {
-        if (STDIN_PSEUDO.has(text)) return null
-        if (cur === null && !/^(?:\/|~)/.test(text)) {
-          return { reason: `script ${text} is relative and the working directory is not statically known`, mutates: false }
-        }
-        const abs = canonAbs(text, cur ?? '/')
-        if (resolvesToSensitive(abs)) return { reason: `script ${text} is a sensitive path`, mutates: false }
-        const why = scanScriptFile(abs, denyReadPaths, cur ?? cwdCanon, depth)
-        if (why) return { reason: why, mutates: false }
-        return null
-      }
+      const scanOne = (text: string): { reason: string; mutates: boolean } | null =>
+        scanScriptOperand(text, base)
       const pseudoFd = STDIN_PSEUDO.has(opTok?.text ?? '')
         ? '0'
         : (opTok ? DEV_FD_RE.exec(opTok.text)?.[1] ?? null : null)
       if (opTok && pseudoFd !== null) {
-        // `bash < f`, `bash <f`, `bash 3<f && bash /dev/fd/3`, `source /dev/stdin <<EOF`
-        const source = redirects.get(pseudoFd)
-        if (source) {
-          const r = scanOne(source)
-          if (r) return r
-        } else if (pseudoFd !== '0' || !/<<-?/.test(seg)) {
-          return { reason: `${name} reads a script from fd ${pseudoFd}; it cannot be verified statically`, mutates: false }
+        // `bash < f`, `bash <f`, `bash 3<f && bash /dev/fd/3`, and a code fd
+        // fed by a here-string (`3<<<'…'`) or a here-document (`3<<EOF`).
+        const here = stdin.hereStrings.get(pseudoFd)
+        if (here !== undefined) {
+          const why = unverifiablePayload(here, denyReadPaths)
+          if (why) return { reason: `here-string on fd ${pseudoFd} ${why}`, mutates: false }
+          const nested = detectShellBoundaryViolation(here, denyReadPaths, base ?? cwdCanon, depth + 1)
+          if (nested) return nested
+        } else if (stdin.heredocs.has(pseudoFd)) {
+          return {
+            reason: `${name} reads a here-document from fd ${pseudoFd}; it cannot be verified statically`,
+            mutates: false,
+          }
+        } else {
+          const source = stdin.files.get(pseudoFd)
+          if (source) {
+            const r = scanOne(source)
+            if (r) return r
+          } else if (pseudoFd !== '0' || !/<<-?/.test(seg)) {
+            return { reason: `${name} reads a script from fd ${pseudoFd}; it cannot be verified statically`, mutates: false }
+          }
         }
         continue
       }
@@ -8605,6 +8780,22 @@ function detectShellBoundaryViolation(
       }
       if (redir) {
         const r = scanOne(redir)
+        if (r) return r
+      }
+    }
+
+    // 3b) `find -exec <path>` executes that program directly, so a script it
+    //     names runs even though no shell is involved. Only shebang scripts
+    //     are read: a compiled binary is not source we can adjudicate.
+    if (verb === 'find') {
+      for (let i = 0; i < toks.length; i++) {
+        if (!/^-(?:exec|execdir|ok|okdir)$/.test(toks[i].text)) continue
+        const prog = cleanWord(toks[i + 1]?.text ?? '')
+        if (!prog || prog === '{}' || prog === ';' || prog === '\\;') continue
+        if (!/^(?:\/|\.{1,2}\/|~)/.test(prog)) continue
+        const abs = canonAbs(prog, base ?? '/')
+        if (!/^#!/.test(readScriptHead(abs))) continue
+        const r = scanScriptOperand(prog, base)
         if (r) return r
       }
     }
@@ -8625,12 +8816,12 @@ function detectShellBoundaryViolation(
       if (!text || text.startsWith('-')) continue
       if (i === head && !text.includes('/')) continue        // the verb itself
       if (/:\/\//.test(text)) continue
-      if (cur === null) {
+      if (base === null) {
         if (text.startsWith('/') || text.startsWith('~')) continue
         if (!text.includes('/') && !text.startsWith('.')) continue
         return { reason: `path ${text} is relative and the working directory is not statically known`, mutates: false }
       }
-      const abs = canonAbs(text, cur)
+      const abs = canonAbs(text, base)
       if (resolvesToSensitive(abs)) {
         return { reason: `path ${text} resolves onto a sensitive path`, mutates: false }
       }
@@ -8649,10 +8840,10 @@ function detectShellBoundaryViolation(
       for (const t of targets) {
         const text = cleanWord(t.text)
         if (!text) continue
-        if (cur === null && !text.startsWith('/') && !text.startsWith('~')) {
+        if (base === null && !text.startsWith('/') && !text.startsWith('~')) {
           return { reason: `${verb} walks ${text}, which is relative and the working directory is not statically known`, mutates: false }
         }
-        const abs = canonAbs(text, cur ?? '/')
+        const abs = canonAbs(text, base ?? '/')
         if (containsSensitive(abs)) {
           return {
             reason: `${verb} walks ${text}, which contains a sensitive path; the target cannot be resolved statically`,
@@ -8665,15 +8856,28 @@ function detectShellBoundaryViolation(
   return null
 }
 
+/** The first bytes of a file, or '' when it cannot be read. */
+function readScriptHead(p: string): string {
+  try {
+    const buf = Buffer.alloc(2)
+    const fd = openSync(p, 'r')
+    try {
+      const n = readSync(fd, buf, 0, 2, 0)
+      return buf.subarray(0, n).toString('utf8')
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return ''
+  }
+}
+
 /** Read a script the shell is about to execute and adjudicate its body. */
 function scanScriptFile(p: string, denyReadPaths: string[], cwd = dirname(p), depth = 0): string | null {
   if (denyReadPaths.length === 0) return null
-  let st
-  try {
-    st = statSync(p)
-  } catch {
-    return null   // not a file on disk: nothing to execute
-  }
+  // throwIfNoEntry avoids an exception for every non-script operand.
+  const st = statSync(p, { throwIfNoEntry: false })
+  if (st === undefined) return null   // not a file on disk: nothing to execute
   if (!st.isFile()) return null
   // A script bigger than the read budget cannot be inspected; fail closed.
   if (st.size > 256 * 1024) return `script ${p} is larger than 256 KiB and cannot be verified`
@@ -8827,6 +9031,25 @@ function detectLiteralOnlyViolation(
 }
 
 export function classifyBashCommand(
+  rawCommand: string,
+  denyReadPaths: string[] = [],
+  cwd?: string,
+): ClassifyResult {
+  const prev = ACTIVE_CWD
+  const prevCanon = CANON_PER_CALL
+  if (cwd) ACTIVE_CWD = cwd
+  // Reuse each path's canonical form within one classification, but resolve it
+  // again on the next one so filesystem changes are never served stale.
+  CANON_PER_CALL = new Map()
+  try {
+    return classifyBashCommandInner(rawCommand, denyReadPaths)
+  } finally {
+    ACTIVE_CWD = prev
+    CANON_PER_CALL = prevCanon
+  }
+}
+
+function classifyBashCommandInner(
   rawCommand: string,
   denyReadPaths: string[] = [],
 ): ClassifyResult {
@@ -9176,7 +9399,8 @@ export function classifyToolCall(
       (args.cmd as string) ??
       (args.code as string) ??
       ''
-    return classifyBashCommand(cmd, denyReadPaths)
+    const cwd = typeof args.cwd === 'string' && args.cwd ? args.cwd : undefined
+    return classifyBashCommand(cmd, denyReadPaths, cwd)
   }
 
   // Collect every plausible path/pattern value across the common host
