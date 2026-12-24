@@ -8066,6 +8066,33 @@ function dynamicPathConstruct(text: string): string | null {
   return null
 }
 
+/**
+ * L5-b r3 4.3: a WRITE destination built at shell runtime escapes the reader
+ * rule entirely, because the command classifies as `file_write` and a
+ * `file_write` inside a protected prefix is allowed (rollback-able). The
+ * destination is therefore checked on its own, before any path extraction:
+ * `echo hi > $(printf ...)`, `> $'/etc/x'`, `> "${F:?}"`, `tee $(...)`.
+ * The CONTENT of a write is not inspected (`echo "$(date)" > log.txt` stays a
+ * normal write) — only redirection / `tee` target tokens.
+ */
+function detectDynamicWriteDestination(command: string): { reason: string } | null {
+  const text = stripHeredocBodies(command)
+  const targets: string[] = []
+  for (const m of text.matchAll(/\d?>>?\s*([^\s;|&)]+)/g)) targets.push(m[1])
+  for (const m of text.matchAll(/(?:^|[\s;|&])tee\b([^;|&]*)/g)) {
+    for (const t of m[1].trim().split(/\s+/)) if (t && !t.startsWith('-')) targets.push(t)
+  }
+  for (const t of targets) {
+    const c = dynamicPathConstruct(t)
+    if (c) {
+      return {
+        reason: `write destination is built by ${c}; the real target cannot be resolved statically`,
+      }
+    }
+  }
+  return null
+}
+
 /** Remove heredoc bodies: they are data, not path arguments (danger inside an
  * unquoted body is adjudicated separately by heredocBodyDanger). */
 function stripHeredocBodies(command: string): string {
@@ -8401,6 +8428,19 @@ export function classifyBashCommand(
   // unresolved-variable rule, but before any allow.
   // Only a would-be ALLOW is overridden: an already-denied command keeps its
   // more specific category (e.g. `file_write` for an xargs-fed archive verb).
+  // A runtime-built WRITE destination fails closed on its own: the command
+  // would otherwise classify as `file_write`, which is allowed inside a
+  // protected prefix — exactly where a redirected write is not yet known.
+  const dynamicWrite = detectDynamicWriteDestination(rawCommand)
+  if (dynamicWrite) {
+    return {
+      category: 'unknown',
+      reason: `${dynamicWrite.reason} (literal-only path rule)`,
+      targetPaths: [],
+      mutates: true,
+    }
+  }
+
   const literalOnly =
     worst.category === 'read' || worst.category === 'local_exec'
       ? detectLiteralOnlyViolation(rawCommandForLiteralCheck ?? command)
