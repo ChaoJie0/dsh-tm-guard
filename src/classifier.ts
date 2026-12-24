@@ -3908,6 +3908,7 @@ const HEREDOC_EXEC_CONSUMERS = new Set([
   'sh', 'bash', 'dash', 'zsh', 'ksh', 'tcsh', 'csh',
   'node', 'nodejs', 'python', 'python2', 'python3', 'python3.12', 'pypy',
   'ruby', 'perl', 'perl5', 'php', 'php-cli', 'lua', 'luajit',
+  'tclsh', 'wish', 'swift', 'osascript', 'deno', 'bun', 'rscript', 'pypy3',
   'find', 'fd', 'xargs', 'source', '.',
 ])
 
@@ -8174,7 +8175,8 @@ function stripHeredocBodies(command: string): string {
 
 const SHELL_VERBS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish'])
 const INTERP_VERBS = new Set(['node', 'nodejs', 'python', 'python2', 'python3', 'pypy',
-  'ruby', 'perl', 'php', 'lua', 'luajit', 'tclsh', 'wish'])
+  'pypy3', 'ruby', 'perl', 'php', 'lua', 'luajit', 'tclsh', 'wish', 'swift', 'osascript',
+  'deno', 'bun', 'rscript'])
 type ShellTok = { text: string; raw: string; quoted: boolean; mask: boolean[] }
 
 /**
@@ -8580,8 +8582,9 @@ const PRELOAD_FLAGS: Record<string, string[]> = {
   node: ['-r', '--require', '--import', '--loader', '--experimental-loader', '--experimental-policy'],
   nodejs: ['-r', '--require', '--import', '--loader', '--experimental-loader'],
   bun: ['-r', '--require', '--preload'],
-  ruby: ['-r', '--require'],
-  perl: ['-M', '-m'],
+  ruby: ['-r', '--require', '-I'],
+  perl: ['-M', '-m', '-I'],
+  python: ['-I'], python3: ['-I'],
 }
 
 const LOCAL_PREFIX_WORDS = new Set(['builtin', 'command', 'exec'])
@@ -8589,8 +8592,11 @@ const LOCAL_PREFIX_WORDS = new Set(['builtin', 'command', 'exec'])
 /** Variables that make a program run code from outside the command text. */
 const STARTUP_VARS = new Set([
   'BASH_ENV', 'ENV', 'NODE_OPTIONS', 'RUBYOPT', 'PERL5OPT', 'PERL5LIB',
-  'PYTHONSTARTUP', 'PYTHONHOME', 'LD_PRELOAD', 'LD_LIBRARY_PATH',
+  'PYTHONSTARTUP', 'LD_PRELOAD', 'LD_LIBRARY_PATH',
   'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'CDPATH', 'GIT_CONFIG',
+  'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_EXTERNAL_DIFF', 'GIT_PAGER',
+  'NODE_PATH', 'RUBYLIB', 'ZDOTDIR', 'INPUTRC', 'BASH_XTRACEFD',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_OBJECT_DIRECTORY', 'NPM_CONFIG_PREFIX',
 ])
 
 function cleanWord(text: string): string {
@@ -8851,6 +8857,10 @@ function detectShellBoundaryViolation(
       while (k < toks.length) {
         const t = toks[k].text
         if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || t === '-i' || t === '--ignore-environment') { k++; continue }
+        // `-u NAME` / `--unset NAME` / `-S STR` / `-P PATH` take the next word.
+        if (t === '-u' || t === '--unset' || t === '-S' || t === '--split-string' ||
+            t === '-P' || t === '--path') { k += 2; continue }
+        if (/^(?:--unset|--split-string|--path)=/.test(t)) { k++; continue }
         if (t === '-C' || t === '--chdir' || t === '--directory') {
           const raw = cleanWord(toks[k + 1]?.text ?? '')
           base = raw && !/\$/.test(raw) ? canonAbs(raw, cur ?? '/') : null
@@ -8892,7 +8902,7 @@ function detectShellBoundaryViolation(
         const body = cleanWord(action.text)
         // A trap whose action walks the directory leaves the shell somewhere
         // this command text does not name when it fires.
-        if (/\b(?:cd|pushd|popd)\b/.test(body)) {
+        if (/\b(?:cd|pushd|popd|source|exec|eval)\b|\.\s/.test(body)) {
           cur = null
           noteCwd(cur)
         }
@@ -8963,7 +8973,7 @@ function detectShellBoundaryViolation(
       const preload = PRELOAD_FLAGS[name]
       for (let j = 0; j < rest.length; j++) {
         const tt = rest[j].text
-        if (!sources && (tt === '-m' || tt === '--module')) {
+        if (!sources && (tt === '-m' || tt === '--module' || /^-m[^-]/.test(tt))) {
           return {
             reason: `${name} -m runs a module whose body is outside the command text; it cannot be verified`,
             mutates: false,
@@ -8977,11 +8987,26 @@ function detectShellBoundaryViolation(
           // not against the tracked directory; a path operand is not.
           const glued = tt === preloadHit ? toks[i + 1 + j + 1]?.text ?? '' : tt.slice(preloadHit.length)
           const arg = cleanWord(glued).replace(/^(['"])(.*)\1$/, '$2').replace(/^=/, '')
-          const bareModule = /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(arg) && !arg.startsWith('.')
+          const bareModule =
+            !/^-I/.test(preloadHit) && /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(arg) && !arg.startsWith('.')
           if (bareModule) continue
           return {
             reason: `${name} ${preloadHit} loads code from outside the command text; it cannot be verified`,
             mutates: false,
+          }
+        }
+        if (!sources && /^\/dev\/(?:stdin|fd\/\d+)$/.test(cleanWord(tt))) {
+          const b = stdin.hereStrings.get('0')
+          if (b !== undefined) {
+            const hit = interpretCodePaths(b, base, denyReadPaths)
+            if (hit !== null) {
+              return { reason: `${name} stdin program reads a sensitive path: ${hit}`, mutates: false }
+            }
+          } else if (stdin.heredocs.size === 0 && !/\d*<<-?['"]?[A-Za-z_]/.test(rawCommand)) {
+            return {
+              reason: `${name} reads its program from stdin; that body is not in the command text`,
+              mutates: false,
+            }
           }
         }
         if (!sources && tt === '-') {
@@ -9017,6 +9042,8 @@ function detectShellBoundaryViolation(
           continue
         }
         if (/^\d*[<>]/.test(t.text)) continue
+        // `deno run x.ts` / `bun run x.ts`: the subcommand is not the operand.
+        if (!sources && (name === 'deno' || name === 'bun') && /^(?:run|x|test)$/.test(cleanWord(t.text))) continue
         if (/\.(?:pyc|pyo)$/i.test(cleanWord(t.text))) {
           return {
             reason: `${name} runs compiled bytecode (${cleanWord(t.text)}); its payload is not text`,
@@ -9155,7 +9182,7 @@ function detectShellBoundaryViolation(
           j++                    // `-v name=value`: the value is not the program
           continue
         }
-        if (t === '-f' || t === '--file' || /^--file=/.test(t) || /^-f[A-Za-z0-9_.-]/.test(t)) {
+        if (t === '-f' || t === '--file' || /^--file=/.test(t) || /^-f./.test(t)) {
           progFromFile = true
           break
         }
@@ -9188,6 +9215,12 @@ function detectShellBoundaryViolation(
         }
         const reads: Array<{ found: boolean; literal: string | null; label: string }> = []
         if (effVerb === 'awk' || effVerb === 'gawk') {
+          if (/\bARGV\s*\[/.test(prog)) {
+            return {
+              reason: 'awk assigns ARGV and reads through it; the target cannot be verified',
+              mutates: false,
+            }
+          }
           const gi = prog.search(/\bgetline\b/)
           if (gi !== -1) {
             const tail = prog.slice(gi)
@@ -9476,7 +9509,7 @@ function stripQuotedInterpreterHeredocs(command: string): string {
     const consumer = heredocConsumer(command, m.index)
     if (!consumer) continue
     const isShell = /^(?:sh|bash|zsh|dash|ksh)$/.test(consumer)
-    if (!isShell && !/^(python|ruby|perl|node|php|lua)/.test(consumer)) continue
+    if (!isShell && !/^(?:python|ruby|perl|node|php|lua|tclsh|wish|swift|osascript|deno|bun|rscript)/.test(consumer)) continue
     const esc = delim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const rest = command.slice(m.index + m[0].length)
     const tm = rest.match(new RegExp(`\\n[ \\t]*${esc}\\r?(?=\\n|$)`))
@@ -9498,13 +9531,16 @@ function heredocInterpreterSensitive(command: string, denyReadPaths: string[]): 
     const consumer = heredocConsumer(command, m.index)
     if (!consumer) continue
     const isShell = /^(?:sh|bash|zsh|dash|ksh)$/.test(consumer)
-    if (!isShell && !/^(python|ruby|perl|node|php|lua)/.test(consumer)) continue
+    if (!isShell && !/^(?:python|ruby|perl|node|php|lua|tclsh|wish|swift|osascript|deno|bun|rscript)/.test(consumer)) continue
     const esc = delim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const rest = command.slice(m.index + m[0].length)
     const tm = rest.match(new RegExp(`\\n[ \\t]*${esc}\\r?(?=\\n|$)`))
     if (!tm) continue
-    const hits = scanCodeForSensitivePaths(rest.slice(0, tm.index), denyReadPaths)
+    const program = rest.slice(0, tm.index)
+    const hits = scanCodeForSensitivePaths(program, denyReadPaths)
     if (hits.length > 0) return `interpreter heredoc reads a sensitive path: ${hits[0]}`
+    const dot = relativeDotNameHit(program, denyReadPaths)
+    if (dot !== null) return `interpreter heredoc reads ${dot}`
   }
   return null
 }
@@ -9516,13 +9552,45 @@ function detectLiteralOnlyViolation(
   const boundary = detectShellBoundaryViolation(rawCommand, denyReadPaths)
   if (boundary) return boundary
 
+  // A manifest script or a make target hides its body outside the command
+  // text, so the body has to be read and adjudicated like any other program.
+  let base: string | null = ACTIVE_CWD
+  for (const seg of shellSegments(rawCommand)) {
+    const w = shellWords(seg).map((t) => t.text)
+    const v = (w[0] ?? '').split('/').pop()!.toLowerCase()
+    if (v === 'cd' || v === 'pushd') {
+      const t = cleanWord(w[1] ?? '')
+      base = t && !/[$`*?[\]{}]/.test(t) ? canonicalForCompare(shellToAbsolute(t, base ?? '/')) : null
+      continue
+    }
+    if (v === 'popd' || v === 'pushd') { base = null; continue }
+    if (v === 'npm' || v === 'pnpm' || v === 'yarn' || v === 'bun') {
+      const sub = (w[1] ?? '').toLowerCase()
+      if (['run', 'run-script', 'start', 'test', 'stop', 'restart'].includes(sub)) {
+        const why = manifestScriptRefusal(denyReadPaths, base ?? ACTIVE_CWD)
+        if (why) return { reason: why, mutates: false }
+      }
+    }
+    if ((v === 'make' || v === 'gmake') &&
+        !w.slice(1).some((x) => x === '--version' || x === '--help' || x === '-v' || x === '-h')) {
+      const mfIdx = w.findIndex((x) => x === '-f' || x === '--file' || x === '--makefile')
+      const mf = mfIdx !== -1 ? w[mfIdx + 1] ?? null : (w.find((x) => /^-f./.test(x))?.slice(2) ?? null)
+      const why = makefileRefusal(denyReadPaths, mf, base ?? ACTIVE_CWD)
+      if (why) return { reason: why, mutates: false }
+    }
+  }
+
+  // Read heredocs from the RAW text: a body handed to an interpreter must be
+  // scanned before any pass has classified it as data and removed it.
+  const codeHeredocRaw = heredocInterpreterSensitive(rawCommand, denyReadPaths)
+  if (codeHeredocRaw) return { reason: codeHeredocRaw, mutates: false }
+
   const command = stripDataHeredocBodies(rawCommand)
   const codeLiteral = stripQuotedInterpreterHeredocs(command)
 
   // A heredoc fed to an interpreter is code, not data: a literal sensitive
   // path inside it must deny exactly like `python3 -c` (L5-b r3 4.4).
-  const codeHeredoc = heredocInterpreterSensitive(command, denyReadPaths)
-  if (codeHeredoc) return { reason: codeHeredoc, mutates: false }
+
 
   for (const seg of codeLiteral.split(/\n|;|\|\||&&|\|/)) {
     let text = seg
@@ -9579,6 +9647,62 @@ export function classifyBashCommand(
   }
 }
 
+/**
+ * A manifest script is a payload that lives in `package.json`, not in the
+ * command. Read that file and refuse when a body names a sensitive path or
+ * hands control onward; when the file cannot be read, refuse.
+ */
+/** A body may name a protected dotfile by bare name (`cat .npmrc`): the cwd
+ * it runs in is the one the manifest lives in, so match on the basename too. */
+function relativeDotNameHit(text: string, deny: string[]): string | null {
+  for (const d of deny) {
+    const b = d.split('/').pop() ?? ''
+    if (!b.startsWith('.')) continue
+    const esc = b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    if (new RegExp(`(?:^|[\\s'"()=;|&])${esc}(?=$|[\\s'"();|&])`).test(text)) return b
+  }
+  return null
+}
+
+function manifestScriptRefusal(deny: string[], dir = ACTIVE_CWD): string | null {
+  try {
+    const pkgPath = dir.replace(/\/+$/, '') + '/package.json'
+    const raw = readFileSync(pkgPath, 'utf8')
+    const pkg = JSON.parse(raw) as { scripts?: Record<string, string> }
+    const scripts = pkg.scripts ?? {}
+    const bodies = Object.values(scripts).join('\n')
+    const hits = scanCodeForSensitivePaths(bodies, deny)
+    if (hits.length > 0) return `whose body references a sensitive path (${hits[0]})`
+    const rel = quotedPathHit(bodies, ACTIVE_CWD, deny) ?? relativeDotNameHit(bodies, deny)
+    if (rel !== null) return `whose body reads ${rel}`
+    if (/\b(?:curl|wget|nc|ssh|scp)\b|\|\s*(?:\S*\/)?(?:sh|bash|node|python3?)\b/.test(bodies)) {
+      return 'whose body hands control to another program'
+    }
+    return null
+  } catch (e) {
+    // No manifest means the tool does nothing; an unreadable one is a payload
+    // we cannot check.
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    return 'whose package.json cannot be read'
+  }
+}
+
+/** Same rule for a Makefile: read it, refuse on a sensitive literal. */
+function makefileRefusal(deny: string[], file: string | null, dir = ACTIVE_CWD): string | null {
+  try {
+    const target = file && file.startsWith('/') ? file : dir.replace(/\/+$/, '') + '/' + (file ?? 'Makefile')
+    const raw = readFileSync(target, 'utf8')
+    const hits = scanCodeForSensitivePaths(raw, deny)
+    if (hits.length > 0) return `that references a sensitive path (${hits[0]})`
+    const rel = quotedPathHit(raw, ACTIVE_CWD, deny) ?? relativeDotNameHit(raw, deny)
+    if (rel !== null) return `that reads ${rel}`
+    return null
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    return 'that cannot be read'
+  }
+}
+
 function classifyBashCommandInner(
   rawCommand: string,
   denyReadPaths: string[] = [],
@@ -9594,6 +9718,81 @@ function classifyBashCommandInner(
           targetPaths: [],
           mutates: false,
         }
+      }
+    }
+  }
+  // Commands whose payload is a manifest, Makefile, rc file or name list kept
+  // outside this text. Nothing downstream can read those, so refuse here.
+  let base: string | null = ACTIVE_CWD
+  for (const seg of shellSegments(rawCommand)) {
+    const w = shellWords(seg).map((t) => t.text)
+    const v = (w[0] ?? '').split('/').pop()!.toLowerCase()
+    if (v === 'cd' || v === 'pushd') {
+      const t = cleanWord(w[1] ?? '')
+      base = t && !/[$`*?[\]{}]/.test(t) ? canonicalForCompare(shellToAbsolute(t, base ?? '/')) : null
+      continue
+    }
+    if (v === 'popd' || v === 'pushd') { base = null; continue }
+    if (v === 'npm' || v === 'pnpm' || v === 'yarn' || v === 'bun') {
+      if (w.slice(1).some((t) => t === 'run' || t === 'run-script' || t === 'start' || t === 'test')) {
+        const why = manifestScriptRefusal(denyReadPaths)
+        if (why) {
+          return { category: 'unknown', reason: `${v} runs a script ${why}`, targetPaths: [], mutates: false }
+        }
+      }
+    }
+    if (v === 'make' || v === 'gmake') {
+      for (const t of w.slice(1)) {
+        if (t === '-f' || t === '--file' || t === '--makefile' || /^-f./.test(t) ||
+            t === '-C' || t === '--directory' || /^-C./.test(t)) {
+          const mfIdx = w.findIndex((x) => x === '-f' || x === '--file' || x === '--makefile')
+          const mf = mfIdx !== -1 ? w[mfIdx + 1] ?? null : (w.find((x) => /^-f./.test(x))?.slice(2) ?? null)
+          const why = makefileRefusal(denyReadPaths, mf)
+          if (why) {
+            return { category: 'unknown', reason: `make reads a Makefile ${why}`, targetPaths: [], mutates: false }
+          }
+        }
+      }
+    }
+    if ((v === 'bash' || v === 'sh' || v === 'zsh' || v === 'dash' || v === 'ksh') &&
+        w.slice(1).some((t) => t === '--rcfile' || t === '--init-file' || /^--(?:rcfile|init-file)=/.test(t))) {
+      return {
+        category: 'local_exec',
+        reason: `${v} reads a startup file named on the command line; its body cannot be verified`,
+        targetPaths: [],
+        forceDeny: true,
+        mutates: false,
+      }
+    }
+    if (v === 'zip' && w.slice(1).some((t) => t === '-@' || /^-[A-Za-z]*@/.test(t))) {
+      return {
+        category: 'unknown',
+        reason: 'zip reads its member list from stdin; the members cannot be verified',
+        targetPaths: [],
+        mutates: false,
+      }
+    }
+    if (v === 'cpio') {
+      // `-o`/`--create` takes its member list from stdin; extraction from a
+      // literal archive operand is an ordinary write.
+      const creates = w.slice(1).some((t) => t === '-o' || t === '--create' || /^-[A-Za-z]*o[A-Za-z]*$/.test(t))
+      const literalInput = /(?:^|\s)\d*<\s*\S+$/.test(seg.trim())
+      if (creates || !literalInput) {
+        return {
+          category: 'unknown',
+          reason: 'cpio reads its member list from stdin; the members cannot be verified',
+          targetPaths: [],
+          mutates: false,
+        }
+      }
+    }
+    if (['gzip', 'gunzip', 'zstd', 'bzip2', 'xz'].includes(v) &&
+        w.slice(1).some((t) => /^-[A-Za-z]*[rR]/.test(t))) {
+      return {
+        category: 'unknown',
+        reason: `${v} recurses into a directory and reads whatever it contains`,
+        targetPaths: [],
+        mutates: false,
       }
     }
   }

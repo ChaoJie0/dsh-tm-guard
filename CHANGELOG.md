@@ -25,6 +25,20 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **Programs that live in a file, a variable or a manifest (L5-b r13).**  The twelfth review read the fixture through
+  twelve root-cause groups and every one was the same shape: the command names a *container*, not the payload.  r13
+  closes them: a program on **stdin** (`python3 /dev/stdin <<< …`, `/dev/fd/N`, `-` fed by a here-string), an
+  **`awk`/`sed` program file** named by a flag (`-fW/…`, glued or spaced), `env` options that consume their own
+  argument (`-u`/`-S`/`-P`, so the tracked directory survives), a **`trap` action that sources a script**, library
+  search paths as preload hooks (`-I`, `NODE_PATH`, `RUBYLIB`), **shell startup files** (`ZDOTDIR`, `bash --rcfile`,
+  `--init-file`), **manifest and Makefile bodies** (`npm|pnpm|yarn|bun run|test`, `make [-f file]`), module and
+  bytecode payloads (`-mpymod`, `.pyc`), every interpreter that reads a script or heredoc the same way
+  (`swift`, `tclsh`, `deno run`, `bun`), `awk` rewriting its own `ARGV`, and **member lists / recursive compressors**
+  (`cpio -o < list`, `zip -@`, `gzip -r`).  A manifest or Makefile that does not exist means the tool does nothing and
+  stays allowed; one that exists but cannot be read is refused.  Perf gate: 1.10 ms/op strict, ceiling 2.5.
+  Cost, stated plainly: `npm run …` and `make` in a repository now read `package.json`/`Makefile` before deciding, and
+  a body that names a protected path turns the whole command into `unknown`/deny.
+### Security
 - **Payloads the command text does not contain (L5-b r12).**  The eleventh review read the fixture through fourteen
   carriers, and every one reduced to the same question: is the payload spelled out in the command?  The rule for this
   round is therefore one sentence — *anything the text cannot enumerate is refused*, and the refusal is a `deny`,
