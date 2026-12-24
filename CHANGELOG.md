@@ -24,6 +24,29 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   cwd): read-only `bash` allowed, `curl` denied as `network`, `tm_status` and
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
+### Security
+- **Strict literal grammar: an unresolvable runtime construct now denies the
+  whole command (L5-b r3).** The previous rule only looked at a curated list of
+  reader verbs and only ran when the generic verdict was `read`/`local_exec`, so
+  a mutating verb or a `mixed` verdict skipped it. The r3 review walked through
+  that gap with real shells: `sort $(printf '\x2f…')`, `wc`/`uniq`/`cut`/`file`/
+  `stat`/`ls`/`find`, absolute binaries (`/bin/cat $'…'`, `/usr/bin/head`),
+  wrapper verbs (`env`, `command`, `xargs`), read/write verbs (`cp`, `tar`,
+  `gzip`, `install`, `dd`), write destinations (`> $(printf …)`, `> $'…'`,
+  `> "${F:?}"`, `> ${!REF}`, `tee $(printf …)`) and shell delivery
+  (`bash <<EOF`, `source`, `.`, interpreter heredocs) all returned ALLOW and
+  read `~/.npmrc`. Every one of those now classifies `unknown` and is denied:
+  the rule ignores the verb, the binary's path, and the generic category, and
+  runs for every command that is not already denied. Whitelisted expansions are
+  `$(pwd)`, `$PWD`, `$HOME`, `$USER`/`$LOGNAME` (bare or braced), arithmetic,
+  echoed content, and a quoted heredoc fed to a non-shell interpreter (the shell
+  does not expand it; the code scanner still reads its literal paths).
+  Accepted false positives, documented in README: `ls $(date +%Y)`,
+  `find -exec sh -c 'echo $(basename …)'`, `node -e $'console.log(1)'`.
+- **A heredoc fed to an interpreter is code, and a literal sensitive path in it
+  is denied.** `python3 <<PY` / `python3 <<'PY'` with `open('~/.npmrc')` in the
+  body previously executed; it now fails closed before the body runs.
+
 ### Changed
 - **0.3.x approval policy can be stricter than `autoApprove`.** A session whose
   approval policy is `never` now resolves every ask to `rejected` before any

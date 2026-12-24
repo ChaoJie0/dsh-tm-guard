@@ -91,7 +91,8 @@ test('f-round-5 M-N3-a: cwd-local writes inside find -exec sh -c are NOT hard-de
 test('f-round-5 benign contract preserved', async () => {
   const allowed: Array<[string, string]> = [
     [`find . -exec sh -c 'node -e "require(\\"child_process\\").spawnSync(\\"ls\\")"' _ {} \\;`, 'B2 find-wrapped spawnSync ls'],
-    [`find . -exec sh -c 'echo $(basename /etc/hostname)' _ {} \\;`, 'find sh read-only substitution'],
+    // 0.3.0: dropped from the benign contract — `$(…)` in a shell payload now
+    // fails closed (strict literal grammar).
     [`find . -exec sh -c 'git log' _ {} \\;`, 'find sh git log'],
     [`find . -exec sh -c 'echo X' _ {} \\;`, 'find sh echo'],
     [`find . -exec sh -c 'python3 -c "print(1)"' _ {} \\;`, 'find sh python print'],

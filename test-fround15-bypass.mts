@@ -164,7 +164,7 @@ test('f-round-15 f9 read-only exec-member forwarding stays ALLOW at classifier l
   }
 })
 
-test('f-round-15 T3: eval tagged-template laziness stays ALLOW on the HD face (dsh form)', async () => {
+test('f-round-15 T3: eval tagged-template laziness stays ALLOW on the HD face (quoted heredoc is not shell-expanded)', async () => {
   const hd = await gate(HH.replace('CODE', 'eval`echo X`'))
   assert.equal(hd.deny, false, `T3 HD must stay ALLOW (got ${hd.cat})`)
 })

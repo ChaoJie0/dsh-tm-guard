@@ -8112,58 +8112,125 @@ function stripHeredocBodies(command: string): string {
   return out
 }
 
+/** Expansions that still name a resolvable, stable location. */
+const SAFE_EXPANSIONS = [
+  /\$\(\s*pwd\s*\)/g, /\$\{PWD\}/g, /\$PWD\b/g,
+  /\$\{HOME\}/g, /\$HOME\b/g,
+  /\$\{(?:USER|LOGNAME|USERNAME)\}/g, /\$(?:USER|LOGNAME|USERNAME)\b/g,
+]
+
+/**
+ * Strip heredoc BODIES that are data (the consumer does not execute them). A
+ * body fed to `bash`/`python`/`ruby`/... is code and stays visible.
+ */
+function stripDataHeredocBodies(command: string): string {
+  const re = /<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g
+  let out = command
+  let m: RegExpExecArray | null
+  re.lastIndex = 0
+  while ((m = re.exec(command)) !== null) {
+    const delim = m[1] ?? m[2] ?? m[3]
+    if (!delim) continue
+    if (heredocConsumer(command, m.index)) continue
+    const esc = delim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const rest = command.slice(m.index + m[0].length)
+    const tm = rest.match(new RegExp(`\\n[ \\t]*${esc}\\r?(?=\\n|$)`))
+    if (!tm) continue
+    out = out.replace(rest.slice(0, tm.index + tm[0].length), '')
+  }
+  return out
+}
+
+/**
+ * A quoted heredoc (`<<'JS'`) fed to a non-shell interpreter is not expanded by
+ * the shell, so runtime constructs inside it are just text for the shell: the
+ * code scanner handles what the interpreter would actually do. Shell consumers
+ * (`bash <<'EOF'`) stay visible because they re-parse the body as a script.
+ */
+function stripQuotedInterpreterHeredocs(command: string): string {
+  const re = /<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g
+  let out = command
+  let m: RegExpExecArray | null
+  re.lastIndex = 0
+  while ((m = re.exec(command)) !== null) {
+    const delim = m[1] ?? m[2] ?? m[3]
+    const quoted = m[1] !== undefined || m[2] !== undefined
+    if (!delim || !quoted) continue
+    const consumer = heredocConsumer(command, m.index)
+    if (!consumer || !/^(python|ruby|perl|node|php|lua)/.test(consumer)) continue
+    const esc = delim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const rest = command.slice(m.index + m[0].length)
+    const tm = rest.match(new RegExp(`\\n[ \\t]*${esc}\\r?(?=\\n|$)`))
+    if (!tm) continue
+    out = out.replace(rest.slice(0, tm.index + tm[0].length), '')
+  }
+  return out
+}
+
+/** B7: a literal sensitive path inside an interpreter heredoc body. */
+function heredocInterpreterSensitive(command: string, denyReadPaths: string[]): string | null {
+  if (denyReadPaths.length === 0) return null
+  const re = /<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g
+  let m: RegExpExecArray | null
+  re.lastIndex = 0
+  while ((m = re.exec(command)) !== null) {
+    const delim = m[1] ?? m[2] ?? m[3]
+    if (!delim) continue
+    const consumer = heredocConsumer(command, m.index)
+    if (!consumer || !/^(python|ruby|perl|node|php|lua)/.test(consumer)) continue
+    const esc = delim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const rest = command.slice(m.index + m[0].length)
+    const tm = rest.match(new RegExp(`\\n[ \\t]*${esc}\\r?(?=\\n|$)`))
+    if (!tm) continue
+    const hits = scanCodeForSensitivePaths(rest.slice(0, tm.index), denyReadPaths)
+    if (hits.length > 0) return `interpreter heredoc reads a sensitive path: ${hits[0]}`
+  }
+  return null
+}
+
 function detectLiteralOnlyViolation(
   rawCommand: string,
+  denyReadPaths: string[] = [],
 ): { reason: string; mutates: boolean } | null {
-  const command = stripHeredocBodies(rawCommand)
-  // Write side: only the destination token has to be literal — content may
-  // carry substitutions (`echo "$(date)" > log.txt` stays a normal write).
-  const writeTargets: string[] = []
-  for (const m of command.matchAll(/>>?\s*([^\s;|&)]+)/g)) writeTargets.push(m[1])
-  const tee = command.match(/\btee\b([^;|&]*)/)
-  if (tee) {
-    writeTargets.push(...tee[1].trim().split(/\s+/).filter((t) => t && !t.startsWith('-')))
-  }
-  for (const t of writeTargets) {
-    const c = dynamicPathConstruct(t)
-    if (c) {
-      return {
-        reason: `write destination is built by ${c}; the target cannot be resolved statically`,
-        mutates: true,
-      }
-    }
-  }
+  const command = stripDataHeredocBodies(rawCommand)
+  const codeLiteral = stripQuotedInterpreterHeredocs(command)
 
-  const m = LITERAL_ONLY_READ_VERBS.exec(command)
-  if (!m) return null
-  const verb = m[1]
-  const c = dynamicPathConstruct(command)
-  if (c) {
-    return {
-      reason: `${verb} reads a path built by ${c}; the target cannot be resolved statically`,
-      mutates: false,
+  // A heredoc fed to an interpreter is code, not data: a literal sensitive
+  // path inside it must deny exactly like `python3 -c` (L5-b r3 4.4).
+  const codeHeredoc = heredocInterpreterSensitive(command, denyReadPaths)
+  if (codeHeredoc) return { reason: codeHeredoc, mutates: false }
+
+  for (const seg of codeLiteral.split(/\n|;|\|\||&&|\|/)) {
+    let text = seg
+    if (!text.trim()) continue
+    // `echo`/`printf` CONTENT names no file: with no redirection it is output,
+    // and with a redirection only the destination matters (the destination was
+    // already adjudicated above, so it is literal when we reach this point).
+    const contentOnly = text.replace(/\d?>>?\s*[^\s;|&]+/g, ' ')
+    if (/^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:echo|printf|print|log)\b/.test(contentOnly) &&
+        !/[<>]/.test(contentOnly)) {
+      continue
     }
-  }
-  if (/\bxargs\b/.test(command)) {
-    return {
-      reason: `${verb} reads a path fed through xargs on stdin; the target cannot be resolved statically`,
-      mutates: false,
+    // Escaped backticks and arithmetic name no file.
+    text = text.replace(/\\`/g, '').replace(/\$\(\([^()]*\)\)/g, '')
+    // The only expansions that stay resolvable.
+    for (const re of SAFE_EXPANSIONS) text = text.replace(re, '')
+
+    if (/\bxargs\b/.test(text)) {
+      return { reason: 'target is fed through xargs; it cannot be resolved statically', mutates: /(?:^|\s)tee\b|>>?/.test(text) }
     }
-  }
-  if (/(?:^|\s)eval\s/.test(command)) {
-    return { reason: `${verb} runs through eval; the target cannot be resolved statically`, mutates: false }
-  }
-  if (/\bprintf\s+-v\b/.test(command)) {
-    return { reason: `${verb} reads a path built by printf -v; the target cannot be resolved statically`, mutates: false }
-  }
-  const execAt = command.search(/(?:^|\s)-exec\b/)
-  if (execAt >= 0 && /\b(find|fd)\b/.test(command)) {
-    const body = command.slice(execAt)
-    if (/[$`]/.test(body)) {
-      return {
-        reason: `${verb} runs inside a find -exec body that builds a path in a nested shell; the target cannot be resolved statically`,
-        mutates: false,
-      }
+    if (/(?:^|\s)eval\s/.test(text)) {
+      return { reason: 'command runs through eval; its target cannot be resolved statically', mutates: false }
+    }
+    if (/\bprintf\s+-v\b/.test(text)) {
+      return { reason: 'path is built by printf -v; it cannot be resolved statically', mutates: false }
+    }
+    if (/(?:^|[\s;|&(])[<>]\(/.test(text)) {
+      return { reason: 'process substitution builds a path; it cannot be resolved statically', mutates: false }
+    }
+    const c = dynamicPathConstruct(text)
+    if (c) {
+      return { reason: `path is built by ${c}; the target cannot be resolved statically`, mutates: />>?/.test(text) || /(?:^|\s)tee\b/.test(text) }
     }
   }
   return null
@@ -8441,10 +8508,20 @@ export function classifyBashCommand(
     }
   }
 
-  const literalOnly =
-    worst.category === 'read' || worst.category === 'local_exec'
-      ? detectLiteralOnlyViolation(rawCommandForLiteralCheck ?? command)
-      : null
+  // 0.3.0 strict literal grammar: every command is adjudicated, not only the
+  // ones that happened to land in `read`/`local_exec`. Gating this on the
+  // generic verdict was the r3 root cause — a mutating verb (`gzip`, `dd`) or a
+  // `mixed` verdict skipped the rule entirely.
+  // An already-denied verdict keeps its more specific category; the rule only
+  // has to close the gap where the generic verdict would have been an allow
+  // (including `file_write` inside a protected prefix).
+  const alreadyDenied =
+    worst.forceDeny ||
+    worst.allow === false ||
+    !['read', 'vcs_local', 'local_exec', 'local_network', 'file_write'].includes(worst.category)
+  const literalOnly = alreadyDenied
+    ? null
+    : detectLiteralOnlyViolation(rawCommandForLiteralCheck ?? command, denyReadPaths)
   if (literalOnly) {
     return {
       category: 'unknown',

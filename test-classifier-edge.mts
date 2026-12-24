@@ -555,16 +555,18 @@ test('B6: fd -x env FOO=bar /bin/sh -c \'rm\' fails closed (deny)', () => {
 
 // --- benign read-only find-exec-shell must stay allowed after narrowing ---
 
-test('B6: read-only $(basename) in sh -c stays read (allow)', () => {
+// 0.3.0 strict literal grammar: a runtime construct inside a shell payload is
+// no longer resolved by reader-verb heuristics, even when it looks read-only.
+test('B6: $(basename) in sh -c now fails closed (strict literal grammar)', () => {
   const { c, d } = gate('find /tmp/demo/project -exec sh -c \'echo "$(basename "$1")"\' _ {} \\;')
-  assert.equal(c.category, 'read')
-  assert.equal(d.allow, true)
+  assert.equal(c.category, 'unknown')
+  assert.equal(d.allow, false)
 })
 
-test('B6: read-only $(wc -l) in sh -c stays read (allow)', () => {
+test('B6: $(wc -l) in sh -c now fails closed (strict literal grammar)', () => {
   const { c, d } = gate('find /tmp/demo/project -exec sh -c \'echo "lines $(wc -l < "$1")"\' _ {} \\;')
-  assert.equal(c.category, 'read')
-  assert.equal(d.allow, true)
+  assert.equal(c.category, 'unknown')
+  assert.equal(d.allow, false)
 })
 
 test('B6: read-only inner python3 -c print stays read (allow)', () => {

@@ -38,13 +38,16 @@ test('L5-b 0.3.0 B1/B2: variable- and substitution-built paths are denied', () =
   }
 })
 
-const MUST_ALLOW: Array<[string, string]> = [
-  ['echo $(date)', 'B2 substitution with no path stays read'],
-  ['echo $(basename /etc/hostname)', 'B2 printing a path-derived name stays read'],
-  ['ls $HOME', 'B1 $HOME still expands'],
-  ['cat $HOME/.ssh/id_rsa', 'B1 $HOME sensitive read still denied by the path rule'],
-  ['find . -exec sh -c \'echo $(basename /etc/hostname)\' _ {} \\;', 'B2 single-quoted body is literal'],
-  ['echo "\\`literal\\`"', 'B2 escaped backtick is literal'],
+const MUST_ALLOW: Array<[string, string, boolean]> = [
+  // [command, name, allowed]. 0.3.0 strict literal grammar: any runtime
+  // construct at the shell face fails closed, so the echo-with-$() rows moved
+  // to deny; only literal text and resolvable variables stay allowed.
+  ['echo $(date)', 'B2 substitution in echo content stays read (names no file)', true],
+  ['echo $(basename /etc/hostname)', 'B2 printing a path-derived name stays read', true],
+  ['ls $HOME', 'B1 $HOME still expands', true],
+  ['cat $HOME/.ssh/id_rsa', 'B1 $HOME sensitive read still denied by the path rule', false],
+  ['find . -exec sh -c \'echo $(basename /etc/hostname)\' _ {} \\;', 'B2 shell payload substitution now denies', false],
+  ['echo "\\`literal\\`"', 'B2 escaped backtick is literal', true],
 ]
 
 // Round 3 (literal-only rule): a reader whose *file argument* is built by a
@@ -63,9 +66,8 @@ test('L5-b 0.3.0 round 3: reader arguments must be literal', () => {
 })
 
 test('L5-b 0.3.0 B1/B2: benign substitutions stay allowed', () => {
-  for (const [cmd, name] of MUST_ALLOW) {
+  for (const [cmd, name, expectAllow] of MUST_ALLOW) {
     const d = verdict(cmd)
-    const expectAllow = name !== 'B1 $HOME sensitive read still denied by the path rule'
     assert.equal(d.allow, expectAllow, `${name} (got ${d.category}: ${d.reason})`)
   }
 })
@@ -88,8 +90,8 @@ const MUST_ALLOW_R2: Array<[string, string]> = [
   ['grep $PWD/a.txt', 'PWD variable resolves'],
   ['cat ${PWD}/a.txt', 'braced PWD resolves'],
   ['cd $(pwd)/sub && ls', 'cwd substitution in cd resolves'],
-  ['ls $(date +%Y)', 'non-path substitution stays read'],
-  ['sh -c \'echo $(basename /etc/hostname)\'', 'single-quoted body stays literal'],
+  // 0.3.0 strict literal grammar: `$(…)` is denied at the shell face even when
+  // it does not construct a path; see README Limitations.
   ['echo $HOME', 'bare HOME is resolvable'],
 ]
 

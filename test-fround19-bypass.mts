@@ -106,8 +106,10 @@ test('f-round-19 L2 ANSI-C $ quote and double -e decoy DENY on FE', async () => 
   assert.equal((await gate(ansi)).deny, true, 'FE L2 ANSI-C $ quote')
   const decoy = `find . -exec ${l2Cmd('touch /tmp/l2-decoy')} {} \\;`
   assert.equal((await gate(decoy)).deny, true, 'FE L2 double -e decoy')
+  // 0.3.0 strict literal grammar: $'…' is a runtime construct, so even a
+  // read-only payload behind it fails closed.
   const ro = `find . -exec node -e $'console.log("hi")' {} \\;`
-  assert.equal((await gate(ro)).deny, false, 'FE L2 ANSI-C read-only echo')
+  assert.equal((await gate(ro)).deny, true, 'FE L2 ANSI-C read-only echo now denies')
 })
 
 // ---- regression: round-18 K1/K2 payloads still closed, RO controls ALLOW.

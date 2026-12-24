@@ -169,11 +169,13 @@ test('f-round-14 read-only controls stay ALLOW on FE+HD, same verdict', async ()
   }
 })
 
-test('f-round-14 T3: eval tagged-template laziness stays ALLOW on the HD face (dsh form)', async () => {
+test('f-round-14 T3: eval tagged-template laziness stays ALLOW on the HD face (quoted heredoc is not shell-expanded)', async () => {
   // `eval`echo X`` is a tagged-template that does not execute anything until
   // eval is called; the dsh round-14 form is the heredoc face only. The FE
   // face is conservatively caught by the outer inline-code net (backtick
   // treated as command substitution), which is not part of this fix.
+  // The heredoc delimiter is quoted, so the body never reaches the shell
+  // parser; the construct rule therefore does not apply to it.
   const hd = await gate(HH.replace('CODE', 'eval`echo X`'))
   assert.equal(hd.deny, false, `T3 HD must stay ALLOW (got ${hd.cat}/${hd.reason})`)
 })
