@@ -25,6 +25,20 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **Shell-payload carriers closed (L5-b r4).** The fourth review round read real
+  credential files through shapes the strict literal grammar still missed, and
+  each one now fails closed: a shell payload in a non-head position
+  (`find … -exec sh -c 'cat "$F"'`, with `$F` exported by an earlier `export`), a
+  here-string (`bash <<< 'cat …'`, `bash <<< 'base64 -d | sh'`), a script file
+  handed to a shell or interpreter (`bash read.sh`, `python3 read.py` — the gate
+  reads up to 256 KiB and scans it for sensitive paths), an unquoted glob or
+  brace word (`cat .npm*`, `.npmr?`, `.np[m]rc`, `.{npmrc,ssh/id_rsa}`),
+  recursion over a directory that contains a sensitive path (`grep -r … ~`,
+  `find … -execdir cat {}`), and a `..` that normalises onto a sensitive path
+  (compared lexically, so a symlinked `/tmp` cannot hide it). Positional
+  parameters (`$1` …) stay invocation-bound, and quoted words, `{}`/`{}+`
+  placeholders, `${…}`, URLs and IPv6 literals are exempt from the glob rule, so
+  `find . -name "*.ts" -exec cat {} \;` and `curl http://[::1]:8080/` still pass.
 - **Strict literal grammar: an unresolvable runtime construct now denies the
   whole command (L5-b r3).** The previous rule only looked at a curated list of
   reader verbs and only ran when the generic verdict was `read`/`local_exec`, so

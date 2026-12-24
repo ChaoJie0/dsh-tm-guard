@@ -15,7 +15,7 @@
  */
 
 import { resolve } from 'node:path'
-import { lstatSync } from 'node:fs'
+import { lstatSync, statSync, readFileSync } from 'node:fs'
 
 export type OpCategory =
   | 'read'
@@ -2491,6 +2491,16 @@ export function normalizeForMatch(p: string): string {
   return '/' + out.join('/').toLowerCase()
 }
 
+function collapseDotDot(p: string): string {
+  const out: string[] = []
+  for (const seg of p.split('/')) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') out.pop()
+    else out.push(seg)
+  }
+  return '/' + out.join('/')
+}
+
 function denyHitFor(paths: string[], denyReadPaths: string[]): string | null {
   if (denyReadPaths.length === 0) return null
   const prefixes = denyReadPaths.map((p) => normalizeForMatch(expandHome(p)))
@@ -4334,7 +4344,8 @@ function codeContainsPath(code: string, absPrefix: string): boolean {
   if (idx === -1) return false
   const after = code[idx + absPrefix.length] ?? ''
   return after === '' || after === '/' || after === '"' || after === "'" ||
-    after === ')' || after === ' '
+    after === ')' || after === ' ' || after === '\n' || after === '\r' ||
+    after === ',' || after === ';' || after === ']'
 }
 
 /** Scan interpreter code text for sensitive path references in every form a
@@ -8112,6 +8123,254 @@ function stripHeredocBodies(command: string): string {
   return out
 }
 
+/* ------------------------------------------------------------------ */
+/* L5-b r4: shell payloads, globs, script files, directory ancestors  */
+/* ------------------------------------------------------------------ */
+
+const SHELL_VERBS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish'])
+const INTERP_VERBS = new Set(['node', 'nodejs', 'python', 'python2', 'python3', 'pypy',
+  'ruby', 'perl', 'php', 'lua', 'luajit'])
+type ShellTok = { text: string; raw: string; quoted: boolean }
+
+/**
+ * Split one command segment into shell words, tracking whether a word carried
+ * any quoting. Deliberately not a POSIX parser: it only has to be precise
+ * enough to tell "text the shell expands" from "text it passes through".
+ */
+function shellWords(seg: string): ShellTok[] {
+  const toks: ShellTok[] = []
+  let text = ''
+  let raw = ''
+  let quoted = false
+  let inS = false
+  let inD = false
+  let i = 0
+  while (i < seg.length) {
+    const ch = seg[i]
+    if (!inS && !inD && /\s/.test(ch)) {
+      if (raw) toks.push({ text, raw, quoted })
+      text = ''; raw = ''; quoted = false
+      i++
+      continue
+    }
+    if (ch === "'" && !inD) {
+      inS = !inS; quoted = true; raw += ch; i++; continue
+    }
+    if (ch === '"' && !inS) {
+      inD = !inD; quoted = true; raw += ch; i++; continue
+    }
+    if (ch === '\\' && !inS) {
+      const nx = seg[i + 1] ?? ''
+      text += nx; raw += ch + nx; i += 2; continue
+    }
+    text += ch; raw += ch; i++
+  }
+  if (raw) toks.push({ text, raw, quoted })
+  return toks
+}
+
+/** Quote-aware split on `; && || |` and newlines. */
+function shellSegments(command: string): string[] {
+  const out: string[] = []
+  let cur = ''
+  let inS = false
+  let inD = false
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]
+    if (ch === "'" && !inD) { inS = !inS; cur += ch; continue }
+    if (ch === '"' && !inS) { inD = !inD; cur += ch; continue }
+    if (!inS && !inD) {
+      if (ch === '\n' || ch === ';') { out.push(cur); cur = ''; continue }
+      if (ch === '|' || ch === '&') {
+        if (command[i + 1] === ch) i++
+        out.push(cur); cur = ''; continue
+      }
+    }
+    cur += ch
+  }
+  out.push(cur)
+  return out
+}
+
+/** A payload a gate cannot verify: it names a shell it will hand control to. */
+function unverifiablePayload(payload: string, denyReadPaths: string[]): string | null {
+  const body = payload.replace(/'[^']*'/g, (m) => m) // keep text; quoting is the shell's business
+  if (scanCodeForSensitivePaths(body, denyReadPaths).length > 0) {
+    return 'payload references a sensitive path'
+  }
+  if (/\bbase64\b[^|]*\|/.test(body)) return 'payload decodes text and pipes it'
+  if (/\|\s*(?:\S*\/)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b/.test(body)) {
+    return 'payload pipes into an interpreter'
+  }
+  if (/(?:^|\s)(?:\S*\/)?(?:sh|bash|zsh|dash|ksh)\s+\S*<<</.test(body) || /<<<.*\|/.test(body)) {
+    return 'payload nests another here-string'
+  }
+  const noSafe = body
+    .replace(/\$\{?(?:HOME|PWD|USER|LOGNAME|USERNAME)\}?/g, '')
+    .replace(/\$\(\s*pwd\s*\)/g, '')
+    .replace(/\$\(\([^()]*\)\)/g, '')
+  if (/\$[A-Za-z_{0-9@*#?!$-]/.test(noSafe)) return 'payload reads a runtime variable'
+  if (/`/.test(noSafe)) return 'payload runs a command substitution'
+  return null
+}
+
+/**
+ * 0.3.0 L5-b r4: constructs that the per-segment literal scan cannot see.
+ * - a shell consumer (`sh -c`, `bash <<<`, `bash <<EOF`) whose *payload* is code
+ * - glob/brace expansion in an unquoted path word (`cat .npm*`, `.{a,b}`)
+ * - `..` that normalises onto a sensitive path while the extractor lost it
+ * - a recursive verb reading a directory that *contains* a sensitive path
+ * - an interpreter running a script file whose body references one
+ */
+function detectShellBoundaryViolation(
+  rawCommand: string,
+  denyReadPaths: string[],
+): { reason: string; mutates: boolean } | null {
+  const prefixes = denyReadPaths.map((p) => normalizeForMatch(expandHome(p)))
+
+  // Heredoc bodies are not shell syntax: `node - <<'JS'` bodies are JS, and a
+  // shell heredoc is adjudicated on its own (heredocInterpreterSensitive).
+  for (const seg of shellSegments(stripHeredocBodies(rawCommand))) {
+    const toks = shellWords(seg)
+    if (toks.length === 0) continue
+    const verb = (toks[0].text.split('/').pop() ?? '').toLowerCase()
+
+    // `echo`/`printf` CONTENT names no file, so a path-looking string there is
+    // just output. Only the commands it embeds can read something.
+    const echoContent =
+      /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:echo|printf|print|log)\b/.test(seg) &&
+      !/[<>|]/.test(seg)
+    if (echoContent) {
+      for (const m of seg.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)) {
+        const inner = m[1] ?? m[2] ?? ''
+        if (scanCodeForSensitivePaths(inner, denyReadPaths).length > 0) {
+          return { reason: `echo content runs a command that references a sensitive path`, mutates: false }
+        }
+        const nested = detectShellBoundaryViolation(inner, denyReadPaths)
+        if (nested) return nested
+      }
+      continue
+    }
+
+    // 1) shell payload via -c / here-string — the shell may be wrapped by
+    // `find -exec`, `env`, `xargs`, … so look at every word, not only the head.
+    const shellAt = toks.findIndex((t, i) =>
+      i < toks.length - 1 && SHELL_VERBS.has((t.text.split('/').pop() ?? '').toLowerCase()))
+    if (shellAt >= 0) {
+      const cIdx = toks.findIndex((t, i) => i > shellAt && t.text === '-c')
+      if (cIdx >= 0 && toks[cIdx + 1]) {
+        const payload = toks[cIdx + 1].text
+        // Positional parameters (`$1` …) are bound by the invocation itself;
+        // they are not a runtime-named variable, so evaluate the rest.
+        const why = unverifiablePayload(payload.replace(/\$\d+|\$[#@*?]/g, '{}'), denyReadPaths)
+        if (why) return { reason: `shell -c ${why}; it cannot be verified statically`, mutates: false }
+      }
+    }
+
+    if (SHELL_VERBS.has(verb)) {
+      const ci = toks.findIndex((t) => t.text === '-c')
+      if (ci >= 0 && toks[ci + 1]) {
+        const why = unverifiablePayload(toks[ci + 1].text, denyReadPaths)
+        if (why) return { reason: `shell -c ${why}; it cannot be verified statically`, mutates: false }
+        if (/\b(?:rm|mv|dd|tee|truncate|install)\b|>>?/.test(toks[ci + 1].text)) {
+          return { reason: 'shell -c payload mutates files; it cannot be verified statically', mutates: true }
+        }
+      }
+      const hs = toks.findIndex((t) => t.text.startsWith('<<<'))
+      const hsPayload = hs >= 0
+        ? (toks[hs].text.slice(3) || toks[hs + 1]?.text || '')
+        : ''
+      const payload = hsPayload || ''
+      if (payload) {
+        const why = unverifiablePayload(payload, denyReadPaths)
+        if (why) return { reason: `here-string payload ${why}`, mutates: false }
+      }
+    }
+
+    // A script handed to a shell or an interpreter is code the gate must read:
+    // `bash setup.sh` / `python3 tool.py` were the r4 B4 bypass.
+    const runsScript = SHELL_VERBS.has(verb) || INTERP_VERBS.has(verb)
+    if (runsScript) {
+      const script = toks.find((t, i) => i > 0 && !t.text.startsWith('-') &&
+        /\.(?:sh|bash|zsh|py|rb|pl|mjs|cjs|js)$/.test(t.text) && !t.quoted)
+      if (script) {
+        const why = scanScriptFile(script.text, denyReadPaths)
+        if (why) return { reason: why, mutates: false }
+      }
+    }
+
+    // 2) glob / brace expansion in a word the shell will expand
+    for (const t of toks) {
+      if (t.quoted) continue
+      if (/^\[\[?$/.test(t.text) || t.text === ']]') continue
+      // `{}` / `{}+` are find placeholders, not shell brace expansion.
+      const findPlaceholder = /^\{\}[+@]?$/.test(t.text)
+      const paramExpansion = t.text.includes('${')
+      // URLs (`http://[::1]:8080/`) and IPv6 literals use brackets that the
+      // shell does not expand.
+      const urlOrIpv6 = /:\/\//.test(t.text) || /^\[[0-9a-fA-F:.]+\]$/.test(t.text)
+      if (!t.quoted && /[?*[{]/.test(t.text) && !findPlaceholder && !paramExpansion &&
+          !urlOrIpv6 && !/^[-+]?\d+$/.test(t.text)) {
+        return {
+          reason: `word ${t.text} is expanded by the shell (glob/brace); the target cannot be resolved statically`,
+          mutates: />>?/.test(seg) || /(?:^|\s)(?:rm|mv|cp|tee|install|dd)\b/.test(seg),
+        }
+      }
+    }
+
+    // 3) `..` normalising onto a sensitive prefix
+    for (const t of toks) {
+      if (!t.text.includes('/')) continue
+      // Lexical comparison first: `..` must not depend on realpath (a symlinked
+      // ancestor such as /tmp makes toAbsolute bail out with a sentinel).
+      const lex = collapseDotDot(normalizeForMatch(t.text.startsWith('/') ? t.text : expandHome(t.text)))
+      if (prefixes.some((pref) => lex === pref || lex.startsWith(pref + '/'))) {
+        return { reason: `path ${t.text} normalises onto a sensitive path`, mutates: false }
+      }
+    }
+
+    // 4) a recursive verb pointed at a directory that contains a sensitive path
+    const recursive =
+      /^(?:grep|rg|ag|ack)$/.test(verb) && toks.some((t) => /^-[a-zA-Z]*[rR]/.test(t.text) || /^--recursive$/.test(t.text)) ||
+      verb === 'find' && toks.some((t) => t.text === '-exec' || t.text === '-execdir' || t.text === '-ok' || t.text === '-delete') ||
+      /^(?:tar|zip|cp|rsync)$/.test(verb)
+    if (recursive) {
+      for (const t of toks.slice(1)) {
+        if (t.text.startsWith('-') || !t.text.includes('/')) continue
+        const abs = normalizeForMatch(toAbsolute(expandHome(t.text)))
+        if (prefixes.some((pref) => pref.startsWith(abs + '/'))) {
+          return {
+            reason: `${verb} walks ${t.text}, which contains a sensitive path; the target cannot be resolved statically`,
+            mutates: /^(?:tar|zip|cp|rsync)$/.test(verb),
+          }
+        }
+      }
+    }
+  }
+  return null
+}
+
+/** Read a script the shell is about to execute and look for sensitive paths. */
+function scanScriptFile(p: string, denyReadPaths: string[]): string | null {
+  if (denyReadPaths.length === 0) return null
+  try {
+    const abs = toAbsolute(expandHome(p))
+    const st = statSync(abs)
+    if (!st.isFile()) return null
+    const size = st.size
+    if (size > 256 * 1024) return null
+    const body = readFileSync(abs, 'utf8')
+    const hits = scanCodeForSensitivePaths(body, denyReadPaths)
+    if (hits.length > 0) return `script ${p} references a sensitive path: ${hits[0]}`
+    if (/\bbase64\b[^|]*\|/.test(body) && /\b(?:sh|bash|zsh|python3?)\b/.test(body)) {
+      return `script ${p} decodes and executes inline code`
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
 /** Expansions that still name a resolvable, stable location. */
 const SAFE_EXPANSIONS = [
   /\$\(\s*pwd\s*\)/g, /\$\{PWD\}/g, /\$PWD\b/g,
@@ -8157,7 +8416,9 @@ function stripQuotedInterpreterHeredocs(command: string): string {
     const quoted = m[1] !== undefined || m[2] !== undefined
     if (!delim || !quoted) continue
     const consumer = heredocConsumer(command, m.index)
-    if (!consumer || !/^(python|ruby|perl|node|php|lua)/.test(consumer)) continue
+    if (!consumer) continue
+    const isShell = /^(?:sh|bash|zsh|dash|ksh)$/.test(consumer)
+    if (!isShell && !/^(python|ruby|perl|node|php|lua)/.test(consumer)) continue
     const esc = delim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const rest = command.slice(m.index + m[0].length)
     const tm = rest.match(new RegExp(`\\n[ \\t]*${esc}\\r?(?=\\n|$)`))
@@ -8177,7 +8438,9 @@ function heredocInterpreterSensitive(command: string, denyReadPaths: string[]): 
     const delim = m[1] ?? m[2] ?? m[3]
     if (!delim) continue
     const consumer = heredocConsumer(command, m.index)
-    if (!consumer || !/^(python|ruby|perl|node|php|lua)/.test(consumer)) continue
+    if (!consumer) continue
+    const isShell = /^(?:sh|bash|zsh|dash|ksh)$/.test(consumer)
+    if (!isShell && !/^(python|ruby|perl|node|php|lua)/.test(consumer)) continue
     const esc = delim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const rest = command.slice(m.index + m[0].length)
     const tm = rest.match(new RegExp(`\\n[ \\t]*${esc}\\r?(?=\\n|$)`))
@@ -8192,6 +8455,9 @@ function detectLiteralOnlyViolation(
   rawCommand: string,
   denyReadPaths: string[] = [],
 ): { reason: string; mutates: boolean } | null {
+  const boundary = detectShellBoundaryViolation(rawCommand, denyReadPaths)
+  if (boundary) return boundary
+
   const command = stripDataHeredocBodies(rawCommand)
   const codeLiteral = stripQuotedInterpreterHeredocs(command)
 
