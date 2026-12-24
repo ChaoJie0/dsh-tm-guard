@@ -8308,6 +8308,7 @@ function expandableGlob(tok: ShellTok): string | null {
  * - a script handed to a shell/interpreter, however it is wrapped
  */
 const STDIN_PSEUDO = new Set(['/dev/stdin', '/dev/fd/0'])
+const DEV_FD_RE = /^\/dev\/fd\/(\d+)$/
 const OPT_VALUE_FLAGS = new Set(['--rcfile', '--init-file', '--startup-file'])
 const LOCAL_PREFIX_WORDS = new Set(['builtin', 'command', 'exec'])
 
@@ -8315,12 +8316,25 @@ function cleanWord(text: string): string {
   return text.replace(/^[({!]+/, '').replace(/[)}]+$/, '')
 }
 
-/** `bash < f`, `bash 0< f`, `source /dev/stdin < f`: the script is the redirect. */
-function stdinRedirectTarget(toks: ShellTok[]): string | null {
+/**
+ * `bash < f`, `bash 0< f`, `bash 3<f`, `source /dev/fd/3 3< f`: the script is
+ * whatever the redirect feeds, so read the redirects, not just the operand.
+ */
+function stdinRedirects(toks: ShellTok[]): Map<string, string> {
+  const out = new Map<string, string>()
   for (let i = 0; i < toks.length; i++) {
-    if (/^\d*<$/.test(toks[i].text) && toks[i + 1]) return cleanWord(toks[i + 1].text)
+    const t = toks[i].text
+    if (t.startsWith('<<')) continue
+    const spaced = /^(\d*)<$/.exec(t)
+    if (spaced) {
+      const next = toks[i + 1]
+      if (next) out.set(spaced[1] || '0', cleanWord(next.text))
+      continue
+    }
+    const glued = /^(\d*)<(.+)$/.exec(t)
+    if (glued) out.set(glued[1] || '0', cleanWord(glued[2]))
   }
-  return null
+  return out
 }
 
 /** A script body is adjudicated like inline `-c` code: anything the shell would
@@ -8530,7 +8544,8 @@ function detectShellBoundaryViolation(
       const sources = name === 'source' || name === '.'
       if (!sources && !SHELL_VERBS.has(name) && !INTERP_VERBS.has(name)) continue
       const rest = toks.slice(i + 1)
-      const redir = stdinRedirectTarget(rest)
+      const redirects = stdinRedirects(rest)
+      const redir = redirects.get('0') ?? null
       let opTok: ShellTok | null = null
       let codeTok: string | null = null
       for (let j = 0; j < rest.length; j++) {
@@ -8568,13 +8583,17 @@ function detectShellBoundaryViolation(
         if (why) return { reason: why, mutates: false }
         return null
       }
-      if (opTok && STDIN_PSEUDO.has(opTok.text)) {
-        // `bash < f`, `bash /dev/stdin < f`, `source /dev/stdin <<EOF`
-        if (redir) {
-          const r = scanOne(redir)
+      const pseudoFd = STDIN_PSEUDO.has(opTok?.text ?? '')
+        ? '0'
+        : (opTok ? DEV_FD_RE.exec(opTok.text)?.[1] ?? null : null)
+      if (opTok && pseudoFd !== null) {
+        // `bash < f`, `bash <f`, `bash 3<f && bash /dev/fd/3`, `source /dev/stdin <<EOF`
+        const source = redirects.get(pseudoFd)
+        if (source) {
+          const r = scanOne(source)
           if (r) return r
-        } else if (!/<<-?/.test(seg)) {
-          return { reason: `${name} reads a script from stdin; it cannot be verified statically`, mutates: false }
+        } else if (pseudoFd !== '0' || !/<<-?/.test(seg)) {
+          return { reason: `${name} reads a script from fd ${pseudoFd}; it cannot be verified statically`, mutates: false }
         }
         continue
       }

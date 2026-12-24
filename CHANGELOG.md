@@ -28,7 +28,9 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
 - **Script operands, stdin and symlinks (L5-b r6).** A script is now selected
   the way the shell selects it: option values (`-o pipefail`, `-O extglob`,
   `-W ignore`) are skipped, input redirection and `/dev/stdin` are followed, and
-  a `-c` *after* the operand is a script argument, not code. A script body is
+  a `-c` *after* the operand is a script argument, not code, a redirect glued
+  to its target (`<f`, `0<f`) is read, and a numbered fd
+  (`bash /dev/fd/3 3< f`) is followed. A script body is
   adjudicated as strictly as inline `-c` code, keeps the caller's working
   directory, and is followed up to 8 levels of nesting. Symlinked directories
   are canonicalised before comparison, and the working directory is tracked
