@@ -25,6 +25,23 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **Payloads the command text does not contain (L5-b r12).**  The eleventh review read the fixture through fourteen
+  carriers, and every one reduced to the same question: is the payload spelled out in the command?  The rule for this
+  round is therefore one sentence — *anything the text cannot enumerate is refused*, and the refusal is a `deny`,
+  not a best-effort allow.  Concretely: code **glued** to a short option (`python3 -c"…"`, `perl -e'…'`,
+  `python3 -uc"…"`), **versioned interpreter names** (`python3.12`, `ruby3.2`), a **module** (`-m`/`--module`), a
+  **program on stdin** (`-`, a pipe, or a descriptor the text does not fill), **compiled bytecode** (`.pyc`/`.pyo`),
+  **`awk getline` computed names** (`(ENVIRON["HOME"] "/.npmrc")`, parenthesised literals) and **`sed` operands glued
+  to the command letter** (`1r.npmrc`, `1,/x/r .npmrc`), **wrapper words in front of `awk`/`sed`/`env`**
+  (`command`, `nohup`, `nice`, `stdbuf`, `time`, `sudo`), a **rotated directory stack** (`pushd ±N`, bare `pushd`),
+  a **`trap` action that itself moves the directory**, **startup and preload variables** (`BASH_ENV`, `ENV`,
+  `NODE_OPTIONS`, `RUBYOPT`, `PERL5OPT`, `PYTHONSTARTUP`/`PYTHONHOME`, `LD_PRELOAD`/`LD_LIBRARY_PATH`,
+  `DYLD_INSERT_LIBRARIES`, `CDPATH`, `GIT_CONFIG`) and **preload flags with a path operand** (`-r ./x`, `-M./x`),
+  a **name list kept in a file** (`tar -T`/`--files-from`) and **`git config --file`/`-f`**, all fail closed.
+  A preload flag whose operand is a bare module name (`ruby -rdate`, `perl -Mstrict`) stays allowed: it resolves on
+  the interpreter's search path, not against the tracked directory.  Perf gate: 0.98 ms/op strict, ceiling 2.5.
+  Cost, stated plainly: `python3 -m pytest` and any `-m` module run are now `unknown`/deny.
+### Security
 - **Code payloads as one family: option clusters, interpreter heredocs, script files, `awk`/`sed` reads, trap scope,
   sourced descriptors (L5-b r11).**  The tenth review read the fixture through eight carriers that all reduced to one
   gap: a code payload handed to a program whose relative names were never resolved against the directory it would run

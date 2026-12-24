@@ -116,7 +116,9 @@ check('bash -n /tmp/x.sh', { category: 'read', allow: true })
 check('sh -c "npm install lodash"', { category: 'network', allow: false })
 // python module mode: pip install is package management (was local_exec).
 check('python3 -m pip install x', { category: 'network', allow: false })
-check('python3 -m http.server 8080', { category: 'local_exec', allow: true })
+// `-m` names a module whose body is not in the command text: since the 0.3.0
+// strict-literal rule it is unknown (r11 review §3.2), not a daily ALLOW.
+check('python3 -m http.server 8080', { category: 'unknown', allow: false })
 // python inline network call (was local_exec).
 check('python3 -c "import requests; requests.get(\'https://example.com/leak\')"', {
   category: 'network', allow: false,

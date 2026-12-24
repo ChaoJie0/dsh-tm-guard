@@ -8458,6 +8458,16 @@ function expandableGlob(tok: ShellTok): string | null {
  */
 const STDIN_PSEUDO = new Set(['/dev/stdin', '/dev/fd/0'])
 
+/** `python3.12`, `python3.12m`, `ruby3.2` — the version building a program's
+ *  name is not a different program. */
+function normalizeProgram(name: string): string {
+  const n = name.toLowerCase()
+  if (PY_INTERPRETER_RE.test(n)) return 'python3'
+  const versioned = /^(ruby|perl|node|php|lua)(\d+(?:\.\d+)*)(?:[a-z]{0,3})?$/.exec(n)
+  if (versioned) return versioned[1]
+  return n
+}
+
 /** Short-option letters that carry inline code, per interpreter/shell. */
 const CODE_FLAG_CHARS: Record<string, string> = {
   sh: 'c', bash: 'c', zsh: 'c', dash: 'c', ksh: 'c', fish: 'c',
@@ -8486,16 +8496,23 @@ function codeFlagAt(
   if (CODE_FLAG_LONG.has(raw)) return { code: toks[j + 1]?.text ?? null, glued: false }
   const longGlued = /^--(?:eval|print|execute)=(.+)$/.exec(raw)
   if (longGlued) return { code: longGlued[1], glued: true }
-  if (!/^-[A-Za-z]+$/.test(raw)) return null
-  const chars = CODE_FLAG_CHARS[name]
+  // `python3 -c"print(1)"` keeps the quotes in the token; the code is attached
+  // to the flag, so the quotes are delimiters, not part of the program.
+  const bare = raw.replace(/^(['"])/, '').replace(/\1$/, '')
+  const quotedGlue = bare !== raw
+  if (!/^-[A-Za-z]+/.test(bare) && !quotedGlue) return null
+  const chars = CODE_FLAG_CHARS[normalizeProgram(name)]
   if (!chars) return null
-  const cluster = raw.slice(1)
+  const cluster = bare.slice(1)
   const at = [...cluster].findIndex((c) => chars.includes(c))
   if (at === -1) return null
   // `-c'cat x'` hands the code glued to the flag: the remainder is not a run
   // of option letters, so it is the program itself.
   const tail = cluster.slice(at + 1)
-  if (tail && !/^[A-Za-z]+$/.test(tail)) return { code: tail, glued: true }
+  if (tail && (!/^[A-Za-z]+$/.test(tail) || quotedGlue)) {
+    return { code: tail, glued: true }
+  }
+  if (quotedGlue) return { code: toks[j + 1]?.text ?? tail, glued: true }
   return { code: toks[j + 1]?.text ?? null, glued: false }
 }
 
@@ -8558,7 +8575,23 @@ function cdEffectOfText(body: string, at: string | null, depth: number): string 
 }
 const DEV_FD_RE = /^\/dev\/fd\/(\d+)$/
 const OPT_VALUE_FLAGS = new Set(['--rcfile', '--init-file', '--startup-file'])
+/** Flags whose argument is code loaded from elsewhere (module, library, hook). */
+const PRELOAD_FLAGS: Record<string, string[]> = {
+  node: ['-r', '--require', '--import', '--loader', '--experimental-loader', '--experimental-policy'],
+  nodejs: ['-r', '--require', '--import', '--loader', '--experimental-loader'],
+  bun: ['-r', '--require', '--preload'],
+  ruby: ['-r', '--require'],
+  perl: ['-M', '-m'],
+}
+
 const LOCAL_PREFIX_WORDS = new Set(['builtin', 'command', 'exec'])
+
+/** Variables that make a program run code from outside the command text. */
+const STARTUP_VARS = new Set([
+  'BASH_ENV', 'ENV', 'NODE_OPTIONS', 'RUBYOPT', 'PERL5OPT', 'PERL5LIB',
+  'PYTHONSTARTUP', 'PYTHONHOME', 'LD_PRELOAD', 'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'CDPATH', 'GIT_CONFIG',
+])
 
 function cleanWord(text: string): string {
   return text.replace(/^[({!]+/, '').replace(/[)}]+$/, '')
@@ -8755,6 +8788,8 @@ function detectShellBoundaryViolation(
       const cdVerb = cleanWord(toks[ci]?.text ?? '').toLowerCase()
       if (cdVerb !== 'cd' && cdVerb !== 'pushd' && cdVerb !== 'popd') return undefined
       if (cdVerb === 'popd') return null
+      // `pushd +N` / `pushd -N` rotate the stack: the result is not this text.
+      if (cdVerb === 'pushd' && toks.slice(ci + 1).some((t) => /^[+-]\d+$/.test(t.text))) return null
       let j = ci + 1
       while (j < toks.length && toks[j].text.startsWith('-') && toks[j].text !== '-') j++
       const rawTarget = cleanWord(toks[j]?.text ?? '')
@@ -8796,33 +8831,73 @@ function detectShellBoundaryViolation(
     }
 
     // `env -C DIR cmd` / `env --chdir DIR cmd` runs cmd in DIR. The change is
-    // scoped to that command, so it only rebases this segment.
+    // scoped to that command, so it only rebases this segment. `command env`,
+    // `nohup env` and a `VAR=… env` prefix reach the same program.
     let base = cur
-    if (verb === 'env') {
-      const envToks = toks.slice(head + 1)
-      for (let k = 0; k < envToks.length; k++) {
-        const t = envToks[k]
-        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t.text)) continue
-        if (t.text === '-C' || t.text === '--chdir' || t.text === '--directory') {
-          const raw = cleanWord(envToks[k + 1]?.text ?? '')
+    const wordAt = (i: number): string =>
+      normalizeProgram(cleanWord(toks[i]?.text ?? '').split('/').pop()!.toLowerCase())
+    let effAt = head
+    let effVerb = normalizeProgram(verb)
+    for (let guard = 0; guard < 4; guard++) {
+      if (LOCAL_PREFIX_WORDS.has(effVerb) || effVerb === 'nohup' || effVerb === 'time' ||
+          effVerb === 'nice' || effVerb === 'stdbuf' || effVerb === 'sudo') {
+        effAt++
+        effVerb = wordAt(effAt)
+        continue
+      }
+      if (effVerb !== 'env') break
+      // Skip env's own options and `NAME=value` words to the command it starts.
+      let k = effAt + 1
+      while (k < toks.length) {
+        const t = toks[k].text
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || t === '-i' || t === '--ignore-environment') { k++; continue }
+        if (t === '-C' || t === '--chdir' || t === '--directory') {
+          const raw = cleanWord(toks[k + 1]?.text ?? '')
           base = raw && !/\$/.test(raw) ? canonAbs(raw, cur ?? '/') : null
-          break
+          k += 2
+          continue
         }
-        const glued = /^(?:-C|--chdir=|--directory=)(.+)$/.exec(t.text)
+        const glued = /^(?:-C|--chdir=|--directory=)(.+)$/.exec(t)
         if (glued) {
           base = /\$/.test(glued[1]) ? null : canonAbs(glued[1], cur ?? '/')
-          break
+          k++
+          continue
         }
-        if (t.text.startsWith('-')) continue
+        if (t.startsWith('-')) { k++; continue }
         break
       }
+      effAt = k
+      effVerb = wordAt(k)
     }
 
     if (base !== cur) noteCwd(base)
+    if (effVerb !== normalizeProgram(verb)) noteCwd(base)
+
+    // Startup files and preload hooks run code that is not in the command text
+    // at all: whatever it says, the payload cannot be read here.
+    for (const t of toks) {
+      const assign = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(t.text)
+      if (!assign) continue
+      if (STARTUP_VARS.has(assign[1])) {
+        return {
+          reason: `${assign[1]} loads code the command text does not contain; it cannot be verified`,
+          mutates: false,
+        }
+      }
+    }
 
     if (verb === 'trap') {
       const action = toks.slice(head + 1).find((t) => !t.text.startsWith('-'))
-      if (action) trapActions.push(cleanWord(action.text))
+      if (action) {
+        const body = cleanWord(action.text)
+        // A trap whose action walks the directory leaves the shell somewhere
+        // this command text does not name when it fires.
+        if (/\b(?:cd|pushd|popd)\b/.test(body)) {
+          cur = null
+          noteCwd(cur)
+        }
+        trapActions.push(body)
+      }
     }
 
     // `echo`/`printf` CONTENT names no file, so a path-looking string there is
@@ -8878,11 +8953,54 @@ function detectShellBoundaryViolation(
     //    selects it: options (with their values), redirects, `/dev/stdin`, and
     //    `-c` only *before* the operand; afterwards it is just a script arg.
     for (let i = 0; i < toks.length; i++) {
-      const name = cleanWord(toks[i].text).split('/').pop()!.toLowerCase()
+      const name = normalizeProgram(cleanWord(toks[i].text).split('/').pop()!.toLowerCase())
       const sources = name === 'source' || name === '.'
       if (!sources && !SHELL_VERBS.has(name) && !INTERP_VERBS.has(name)) continue
       const rest = toks.slice(i + 1)
       const stdin = stdinSources(rest)
+      // Payloads the command text never spells out cannot be checked: a module
+      // name, a preload hook, or a program on stdin. Refuse rather than guess.
+      const preload = PRELOAD_FLAGS[name]
+      for (let j = 0; j < rest.length; j++) {
+        const tt = rest[j].text
+        if (!sources && (tt === '-m' || tt === '--module')) {
+          return {
+            reason: `${name} -m runs a module whose body is outside the command text; it cannot be verified`,
+            mutates: false,
+          }
+        }
+        const preloadHit = preload?.find((f) =>
+          tt === f || tt.startsWith(`${f}=`) || (f.length === 2 && !tt.startsWith('--') && tt.startsWith(f) && tt.length > 2),
+        )
+        if (preloadHit) {
+          // A bare module name is resolved by the interpreter's own search path,
+          // not against the tracked directory; a path operand is not.
+          const glued = tt === preloadHit ? toks[i + 1 + j + 1]?.text ?? '' : tt.slice(preloadHit.length)
+          const arg = cleanWord(glued).replace(/^(['"])(.*)\1$/, '$2').replace(/^=/, '')
+          const bareModule = /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(arg) && !arg.startsWith('.')
+          if (bareModule) continue
+          return {
+            reason: `${name} ${preloadHit} loads code from outside the command text; it cannot be verified`,
+            mutates: false,
+          }
+        }
+        if (!sources && tt === '-') {
+          const payload = stdin.hereStrings.get('0')
+          // A here-document elsewhere in the command still feeds this stdin, and
+          // its body is text the heredoc scan sees.
+          const heredocFed = stdin.heredocs.size > 0 || /\d*<<-?['"]?[A-Za-z_]/.test(rawCommand)
+          if (payload === undefined && !heredocFed) {
+            return {
+              reason: `${name} reads its program from stdin; that body is not in the command text`,
+              mutates: false,
+            }
+          }
+          const hit = interpretCodePaths(payload, base, denyReadPaths)
+          if (hit !== null) {
+            return { reason: `${name} stdin program reads a sensitive path: ${hit}`, mutates: false }
+          }
+        }
+      }
       const redir = stdin.files.get('0') ?? null
       let opTok: ShellTok | null = null
       let codeTok: string | null = null
@@ -8899,6 +9017,12 @@ function detectShellBoundaryViolation(
           continue
         }
         if (/^\d*[<>]/.test(t.text)) continue
+        if (/\.(?:pyc|pyo)$/i.test(cleanWord(t.text))) {
+          return {
+            reason: `${name} runs compiled bytecode (${cleanWord(t.text)}); its payload is not text`,
+            mutates: false,
+          }
+        }
         opTok = t
         break
       }
@@ -8907,7 +9031,7 @@ function detectShellBoundaryViolation(
           return { reason: `${name} takes inline code but none is visible; it cannot be verified`, mutates: false }
         }
         // `python3 -c` is the disclosed B8 residual; shells and perl -e are code.
-        if (!SHELL_VERBS.has(name) && name !== 'perl') {
+        if (name !== 'perl' && !SHELL_VERBS.has(name)) {
           // Its literal paths are still operands: a relative one resolves
           // against the directory this command actually runs in.
           const hit = interpretCodePaths(codeTok, base, denyReadPaths)
@@ -8915,6 +9039,12 @@ function detectShellBoundaryViolation(
             return { reason: `${name} inline code reads a sensitive path: ${hit}`, mutates: false }
           }
           continue
+        }
+        {
+          const hit = interpretCodePaths(codeTok, base, denyReadPaths)
+          if (hit !== null) {
+            return { reason: `${name} inline code reads a sensitive path: ${hit}`, mutates: false }
+          }
         }
         const probe = codeTok.replace(/\$\d+|\$[#@*?]/g, '{}')
         const why = unverifiablePayload(probe, denyReadPaths)
@@ -9013,27 +9143,9 @@ function detectShellBoundaryViolation(
     //     of its own, so the operand is taken from the program and resolved
     //     against the directory this segment runs in; a target the gate cannot
     //     name (a `-v` variable, `ENVIRON`, an unquoted word) fails closed.
-    // `env [-C DIR] [-i] VAR=… awk …` runs awk: the program check follows the
-    // wrapper to the command word it actually starts.
-    let effAt = head
-    let effVerb = verb
-    if (verb === 'env') {
-      let k = head + 1
-      while (k < toks.length) {
-        const t = toks[k].text
-        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || t === '-i' || t === '--ignore-environment') { k++; continue }
-        if (t === '-C' || t === '--chdir' || t === '--directory') { k += 2; continue }
-        if (/^(?:-C|--chdir=|--directory=)/.test(t) || t.startsWith('-')) { k++; continue }
-        break
-      }
-      const name = cleanWord(toks[k]?.text ?? '').split('/').pop()!.toLowerCase()
-      if (name && name !== 'env') {
-        effAt = k
-        effVerb = name
-      }
-    }
     if (effVerb === 'awk' || effVerb === 'gawk' || effVerb === 'sed' || effVerb === 'gsed') {
       let prog: string | null = null
+      const progParts: string[] = []
       let progFromFile = false
       let hasV = false
       for (let j = effAt + 1; j < toks.length; j++) {
@@ -9048,12 +9160,21 @@ function detectShellBoundaryViolation(
           break
         }
         if (t === '-e' || t === '--expression' || /^--expression=/.test(t)) {
-          prog = toks[j + 1]?.text ?? (t.includes('=') ? t.slice(t.indexOf('=') + 1) : null)
+          const part = toks[j + 1]?.text ?? (t.includes('=') ? t.slice(t.indexOf('=') + 1) : null)
+          if (part) progParts.push(part)
+          else progParts.push('')
+          continue
+        }
+        const gluedE = /^-e(.+)$/.exec(t)
+        if (gluedE) {
+          progParts.push(gluedE[1])
           continue
         }
         if (t.startsWith('-')) continue
-        if (prog === null) prog = t
+        if (progParts.length === 0) progParts.push(t)
       }
+      // Every `-e` program runs, so every one of them is part of the program.
+      prog = progParts.length > 0 ? progParts.join(';') : null
       if (progFromFile) {
         return { reason: `${effVerb} reads its program from a file; the program cannot be verified`, mutates: false }
       }
@@ -9065,16 +9186,30 @@ function detectShellBoundaryViolation(
           // identifier is a program variable (`-v f=…`, `ENVIRON[…]`).
           return /[./~]/.test(raw) && /^[\w.~/@{}+-]+$/.test(raw) ? raw : null
         }
-        const operandOf = (re: RegExp): { found: boolean; literal: string | null } => {
-          const m = re.exec(prog!)
-          if (!m) return { found: false, literal: null }
-          return { found: true, literal: asLiteral(m[1]) }
-        }
         const reads: Array<{ found: boolean; literal: string | null; label: string }> = []
         if (effVerb === 'awk' || effVerb === 'gawk') {
-          reads.push({ ...operandOf(/\bgetline\b[^;\n]*<\s*([^\s;()]+)/), label: 'awk getline' })
+          const gi = prog.search(/\bgetline\b/)
+          if (gi !== -1) {
+            const tail = prog.slice(gi)
+            const lt = tail.indexOf('<')
+            if (lt !== -1) {
+              // Cut at the statement/redirect boundary, then unwrap parentheses.
+              let rhs = tail.slice(lt + 1).split(/[;}\n>]/)[0].trim()
+              if (/ENVIRON|\$|\[/.test(rhs)) {
+                // A computed name (`ENVIRON["HOME"] "/.npmrc"`) is not a literal.
+                reads.push({ found: true, literal: null, label: 'awk getline' })
+              } else {
+                rhs = rhs.replace(/^\(+/, '').replace(/\)+$/, '').trim()
+                reads.push({ found: true, literal: asLiteral(rhs), label: 'awk getline' })
+              }
+            }
+          }
         } else {
-          for (const m of prog.matchAll(/(?:^|[;\n{}])\s*(?:[0-9$,/!]*)\s*([rw])\s+([^\s;]+)/g)) {
+          for (const m of prog.matchAll(/(?:^|[;\n{}/])\s*(?:[0-9$,/!]*)\s*([rw])\s+([^\s;]+)/g)) {
+            reads.push({ found: true, literal: asLiteral(m[2]), label: `sed ${m[1]}` })
+          }
+          // `1r.npmrc`: sed accepts the operand glued to the command letter.
+          for (const m of prog.matchAll(/(?:^|[;\n{}0-9,/!])([rw])([./~]\S*)/g)) {
             reads.push({ found: true, literal: asLiteral(m[2]), label: `sed ${m[1]}` })
           }
           if (/(?:^|[;\n{}])\s*(?:[0-9$,/!]*)\s*e(?:\s|$)/.test(prog)) {
@@ -9099,6 +9234,36 @@ function detectShellBoundaryViolation(
               mutates: false,
             }
           }
+        }
+      }
+    }
+
+    // The list of names a command reads can itself live in a file: `tar -T`,
+    // `git config --file`. Resolve that file like any other operand.
+    if (verb === 'tar') {
+      for (let j = head + 1; j < toks.length; j++) {
+        const t = toks[j].text
+        if (t === '-T' || t === '--files-from' || /^--files-from=/.test(t) || /^-T./.test(t)) {
+          return { reason: 'tar reads its member list from a file; the members cannot be verified', mutates: false }
+        }
+      }
+    }
+    if (verb === 'git' && cleanWord(toks[head + 1]?.text ?? '') === 'config') {
+      for (let j = head + 2; j < toks.length; j++) {
+        const t = cleanWord(toks[j].text)
+        let fileLit: string | null = null
+        if (t === '-f' || t === '--file') fileLit = cleanWord(toks[j + 1]?.text ?? '') || null
+        const gluedFile = /^(?:-f|--file=)(.+)$/.exec(t)
+        if (gluedFile) fileLit = gluedFile[1]
+        if (!fileLit) continue
+        if (base === null) {
+          return {
+            reason: `git config --file ${fileLit} while the working directory is not statically known`,
+            mutates: false,
+          }
+        }
+        if (resolvesToSensitive(canonAbs(fileLit, base))) {
+          return { reason: `git config reads a sensitive file: ${fileLit}`, mutates: false }
         }
       }
     }
@@ -9418,6 +9583,20 @@ function classifyBashCommandInner(
   rawCommand: string,
   denyReadPaths: string[] = [],
 ): ClassifyResult {
+  // A startup file or preload hook runs code that is nowhere in this text, so
+  // no later check can clear it. Refuse before the category shortcuts do.
+  for (const seg of shellSegments(rawCommand)) {
+    for (const m of seg.matchAll(/(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=/g)) {
+      if (STARTUP_VARS.has(m[1])) {
+        return {
+          category: 'unknown',
+          reason: `${m[1]} loads code the command text does not contain; it cannot be verified`,
+          targetPaths: [],
+          mutates: false,
+        }
+      }
+    }
+  }
   let command = rawCommand
   try {
     // Catastrophic patterns are checked on the WHOLE command before splitting —
