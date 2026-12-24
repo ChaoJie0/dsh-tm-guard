@@ -25,6 +25,17 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **Quote-aware, positional, cwd-aware carriers (L5-b r5).** The fifth round
+  reopened the r4 shapes through quoting, relative paths, `cd`, wrappers and
+  nesting. The boundary check is now positional (any word, not only the head
+  verb), quote-aware per character (a partly quoted word still expands where it
+  is unquoted) and cwd-aware: relative targets and `..` are resolved against the
+  working directory with `cd` tracked across segments, a shell heredoc body is
+  recursed into as a script, a here-string payload is recursed into the same
+  rules, `.`/`source` are treated as script launchers, and a script handed to a
+  shell/interpreter is scanned regardless of suffix, quoting or wrapper
+  (`env/nohup/time/command`, `find -exec bash`). Scripts above 256 KiB, or
+  unreadable ones, now **fail closed** instead of being skipped.
 - **Shell-payload carriers closed (L5-b r4).** The fourth review round read real
   credential files through shapes the strict literal grammar still missed, and
   each one now fails closed: a shell payload in a non-head position
