@@ -43,6 +43,14 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   only recognised the case where the *inner* command mentioned a sensitive
   string. A path position that cannot be resolved statically is now
   `unknown` (deny), while an explicit sensitive-path hit keeps its own reason.
+- **The same two classes, closed further (second review round).** A substitution
+  glued to a suffix (`cat $(echo /Users/zer)o/.ssh/id_rsa`), a literal binding
+  followed by a bare variable (`F=/x/.ssh/id_rsa; cat $F`, `export` included),
+  and a bare environment variable used as a reader argument or redirection
+  target (`cat $SSH_KEY`, `echo hi > $OUT`) are all resolvable-to-unknown and
+  now fail closed. Cwd and literal bindings that *are* knowable are substituted
+  first, so `$(pwd)/a.txt`, `$PWD/a.txt` and `cd $(pwd)/sub` are allowed again
+  (they were over-blocked by the first round).
 - **Tools targeting a non-local host are denied.** dsh 0.3.x adds
   `ToolExecution.host`; when `host.id` is set the command runs on another
   machine, where TM protection, snapshots and rollback do not exist. Such calls

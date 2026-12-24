@@ -1914,6 +1914,58 @@ export function expandHome(p: string): string {
 const FILE_READER =
   /^(?:cat|head|tail|less|more|xxd|od|strings|base64|grep|egrep|fgrep|awk|sed|cut|sort|uniq|diff|wc|file|stat|ls|find|cp|mv|install|tar|zip|chmod|chown)$/
 
+/**
+ * B1/B2 round 2 (L5-b 0.3.0 c934426): resolve what the gate CAN know before
+ * looking for what it cannot.
+ *
+ * Round 1 treated every unresolved variable / substitution in a path position as
+ * unknown, which also rejected `$(pwd)/a.txt` and `$PWD/a.txt` — both are
+ * deterministically the cwd. It also left the other direction open: a literal
+ * bound earlier in the same line (`F=/Users/x/.ssh/id_rsa; cat $F`) reached the
+ * classifier as a bare `$F` and was allowed.
+ *
+ * So: substitute `$(pwd)`/`` `pwd` ``/`$PWD` with the cwd, then propagate simple
+ * literal assignments (`NAME=literal`, `export NAME=literal`, `NAME=literal cmd`)
+ * left-to-right across segments. Only values with no `$`, backtick or `(`, and
+ * with no glob characters, are propagated. Everything still variable afterwards
+ * goes to findUnresolvedDynamicPath.
+ */
+export function resolveStaticallyKnown(command: string, cwd: string = process.cwd()): string {
+  let s = command
+  s = s.replace(/\$\(\s*pwd\s*\)/g, cwd)
+  s = s.replace(/`\s*pwd\s*`/g, cwd)
+  s = s.replace(/\$\{PWD\}/g, cwd)
+  s = s.replace(/\$PWD(?![A-Za-z0-9_{])/g, cwd)
+
+  const bindings = new Map<string, string>()
+  const applyBindings = (text: string): string => {
+    if (bindings.size === 0) return text
+    let out = text
+    for (const [name, value] of bindings) {
+      const re = new RegExp(`\\$\\{${name}\\}|\\$${name}(?![A-Za-z0-9_])`, 'g')
+      out = out.replace(re, value)
+    }
+    return out
+  }
+  const parts = s.split(/([;&|\n]+)/)
+  const resolved: string[] = []
+  for (const part of parts) {
+    if (/^[;&|\n]+$/.test(part)) { resolved.push(part); continue }
+    let seg = applyBindings(part)
+    // Leading assignments only: `F=/x`, `export F=/x`, `F=/x cmd`.
+    let rest = seg
+    let m: RegExpExecArray | null
+    const LEAD = /^\s*(?:(?:export|local|declare|readonly)\s+)?([A-Za-z_][A-Za-z0-9_]*)=(\S+)\s*/
+    while ((m = LEAD.exec(rest)) !== null) {
+      const value = m[2].replace(/^['"]|['"]$/g, '')
+      if (!/[$`(*?[]/.test(value)) bindings.set(m[1], value)
+      rest = rest.slice(m[0].length)
+    }
+    resolved.push(applyBindings(seg))
+  }
+  return resolved.join('')
+}
+
 export function findUnresolvedDynamicPath(command: string): string | null {
   // Single-quoted regions are literal in bash: `sh -c 'echo $(basename /x)'`
   // contains no substitution to resolve, and `'$USER'` expands nothing.
@@ -1933,6 +1985,33 @@ export function findUnresolvedDynamicPath(command: string): string | null {
     if (!tok.includes('/') && !tok.startsWith('~')) continue
     const expanded = expandHome(tok)
     if (/\$[A-Za-z_{(]/.test(expanded)) return tok
+  }
+
+  // 1b) A bare variable as the file argument of a reader (`cat $SSH_KEY`) or as
+  // a redirection target has an unknown target even though the token carries no
+  // `/`. Bindings resolvable above are already substituted away.
+  {
+    const bareVar = /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/
+    const WRITER = /^(?:cp|mv|tee|dd|install|ln|mkdir|touch|chmod|chown|tar|zip|unzip)$/
+    for (const seg of command.split(/[;|&\n]+/)) {
+      const toks = seg.trim().split(/\s+/).filter(Boolean)
+      if (toks.length < 2) continue
+      const head = (toks[0] ?? '').replace(/.*\//, '')
+      let from = 0
+      for (let k = 1; k < toks.length; k++) {
+        const tok = toks[k].replace(/^['"]+|['"]+$/g, '')
+        if (inSingle(Math.max(0, command.indexOf(tok, from)))) { from += tok.length; continue }
+        if (!bareVar.test(tok)) continue
+        // Known-account forms ($HOME, $USER, $PWD after resolution) are
+        // resolvable and are handled by expandHome, not here.
+        if (expandHome(tok) !== tok) continue
+        const prev = toks[k - 1]
+        if ((FILE_READER.test(head) || WRITER.test(head)) ||
+            /^\d?(?:>|>>|<)$/.test(prev)) {
+          return tok
+        }
+      }
+    }
   }
 
   // 2) Command / process substitution that yields a path.
@@ -1976,7 +2055,10 @@ export function findUnresolvedDynamicPath(command: string): string | null {
     const after = end + 1 < command.length ? command[end + 1] : ''
     const bodyIsPathish = /[~/]/.test(body) || /\$HOME|\$\{HOME\}/.test(body)
     // (a) the substitution is glued into a path: `$(…)dir`, `x$(…)`, `$(…) /…`
-    const glued = /[~\w.]/.test(before) || /[~/]/.test(after)
+    // Any adjacent non-delimiter char means the substitution result is
+    // concatenated into the surrounding word (`$(echo /a/b)o/.ssh/x`).
+    const glued = (before !== '' && !/[\s;|&('"]/.test(before)) ||
+      (after !== '' && !/[\s;|&)"']/.test(after))
     if (glued) return command.slice(i, Math.min(end + 1, i + 40))
     // (b) the substitution is a whole argument of a file reader: `cat $(…)`
     if (bodyIsPathish) {
@@ -7973,6 +8055,8 @@ export function classifyBashCommand(
 
   // B2: normalize ${HOME...} / $H-alias expansions before any path extraction.
   command = normalizeEnvForms(command)
+  // B1/B2 round 2: resolve cwd and literal bindings before judging what is left.
+  command = resolveStaticallyKnown(command)
 
   // L5-b 0.3.0 B1/B2: a path built from a variable the gate cannot resolve
   // (`/Users/$USER/…`) or from a command substitution (`$(…)`, backticks,

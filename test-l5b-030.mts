@@ -56,6 +56,43 @@ test('L5-b 0.3.0 B1/B2: benign substitutions stay allowed', () => {
   }
 })
 
+// Round 2 (review-l5b-0.3.0-c934426.md §3.1/§3.2): the same two blocker classes
+// had unclosed variants, and round 1 had over-blocked `$(pwd)`.
+const MUST_DENY_R2: Array<[string, string]> = [
+  ['cat $(echo /Users/zer)o/.ssh/id_rsa', 'B2 substitution glued to a suffix'],
+  ['cat $(printf %s /Users/zer)o/.ssh/id_rsa', 'B2 printf glued to a suffix'],
+  ['cat "$(echo /Users/zer)o/.ssh/id_rsa"', 'B2 quoted substitution glued to a suffix'],
+  [`F=${process.env.HOME}/.ssh/id_rsa; cat $F`, 'B1 literal binding then bare variable'],
+  [`export F=${process.env.HOME}/.ssh/id_rsa; cat $F`, 'B1 exported binding then bare variable'],
+  ['cat $SSH_KEY', 'B1 bare environment variable as reader argument'],
+  ['echo hi > $OUT', 'B1 bare variable as redirection target'],
+]
+
+const MUST_ALLOW_R2: Array<[string, string]> = [
+  ['cat $(pwd)/a.txt', 'cwd substitution resolves'],
+  ['grep foo $(pwd)/a.txt', 'cwd substitution resolves (grep)'],
+  ['grep $PWD/a.txt', 'PWD variable resolves'],
+  ['cat ${PWD}/a.txt', 'braced PWD resolves'],
+  ['cd $(pwd)/sub && ls', 'cwd substitution in cd resolves'],
+  ['ls $(date +%Y)', 'non-path substitution stays read'],
+  ['sh -c \'echo $(basename /etc/hostname)\'', 'single-quoted body stays literal'],
+  ['echo $HOME', 'bare HOME is resolvable'],
+]
+
+test('L5-b 0.3.0 round 2: unclosed bypass variants are denied', () => {
+  for (const [cmd, name] of MUST_DENY_R2) {
+    const d = verdict(cmd)
+    assert.equal(d.allow, false, `${name} must DENY (got ${d.category}: ${d.reason})`)
+  }
+})
+
+test('L5-b 0.3.0 round 2: cwd-resolvable and benign forms stay allowed', () => {
+  for (const [cmd, name] of MUST_ALLOW_R2) {
+    const d = verdict(cmd)
+    assert.equal(d.allow, true, `${name} must ALLOW (got ${d.category}: ${d.reason})`)
+  }
+})
+
 test('L5-b 0.3.0 B1: $USER/$LOGNAME/$USERNAME expand to the account name', () => {
   const user = process.env.USER ?? process.env.LOGNAME ?? ''
   if (!user) return
