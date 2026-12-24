@@ -8174,7 +8174,7 @@ function stripHeredocBodies(command: string): string {
 
 const SHELL_VERBS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish'])
 const INTERP_VERBS = new Set(['node', 'nodejs', 'python', 'python2', 'python3', 'pypy',
-  'ruby', 'perl', 'php', 'lua', 'luajit'])
+  'ruby', 'perl', 'php', 'lua', 'luajit', 'tclsh', 'wish'])
 type ShellTok = { text: string; raw: string; quoted: boolean; mask: boolean[] }
 
 /**
@@ -8457,6 +8457,105 @@ function expandableGlob(tok: ShellTok): string | null {
  * - a script handed to a shell/interpreter, however it is wrapped
  */
 const STDIN_PSEUDO = new Set(['/dev/stdin', '/dev/fd/0'])
+
+/** Short-option letters that carry inline code, per interpreter/shell. */
+const CODE_FLAG_CHARS: Record<string, string> = {
+  sh: 'c', bash: 'c', zsh: 'c', dash: 'c', ksh: 'c', fish: 'c',
+  perl: 'eE', node: 'ep', nodejs: 'ep', bun: 'e',
+  python: 'c', python2: 'c', python3: 'c', pypy: 'c', pypy3: 'c',
+  ruby: 'e', php: 'rR', lua: 'e', luajit: 'e',
+  osascript: 'e', jsc: 'e', swift: 'e', elixir: 'e', escript: 'e',
+}
+/** Long options that carry inline code. */
+const CODE_FLAG_LONG = new Set(['--eval', '--print', '--execute'])
+
+/**
+ * The inline code carried by `toks[j]`, if that token is a code flag. A short
+ * option is read as a *cluster* (`-lc`, `-euc`, `-Bc`, `-we`, `-pe`), because
+ * `bash -lc 'cat .npmrc'` is the same program as `bash -c …` with `-l` added;
+ * reading only the exact literals `-c`/`-e` is what the tenth review used.
+ * Returns null when `toks[j]` carries no code.
+ */
+function codeFlagAt(
+  name: string,
+  toks: ShellTok[],
+  j: number,
+): { code: string | null; glued: boolean } | null {
+  const raw = toks[j]?.text ?? ''
+  if (!raw.startsWith('-') || raw === '-') return null
+  if (CODE_FLAG_LONG.has(raw)) return { code: toks[j + 1]?.text ?? null, glued: false }
+  const longGlued = /^--(?:eval|print|execute)=(.+)$/.exec(raw)
+  if (longGlued) return { code: longGlued[1], glued: true }
+  if (!/^-[A-Za-z]+$/.test(raw)) return null
+  const chars = CODE_FLAG_CHARS[name]
+  if (!chars) return null
+  const cluster = raw.slice(1)
+  const at = [...cluster].findIndex((c) => chars.includes(c))
+  if (at === -1) return null
+  // `-c'cat x'` hands the code glued to the flag: the remainder is not a run
+  // of option letters, so it is the program itself.
+  const tail = cluster.slice(at + 1)
+  if (tail && !/^[A-Za-z]+$/.test(tail)) return { code: tail, glued: true }
+  return { code: toks[j + 1]?.text ?? null, glued: false }
+}
+
+/**
+ * Adjudicate interpreter code against the directory it will run in: literal
+ * absolute/`~`/`$HOME` forms, plus quoted literals resolved from `base`. When
+ * the directory is unknown, a relative literal cannot be ruled out.
+ */
+function interpretCodePaths(
+  code: string,
+  base: string | null,
+  denyReadPaths: string[],
+): string | null {
+  const hits = scanCodeForSensitivePaths(code, denyReadPaths)
+  if (hits.length > 0) return hits[0]
+  if (base === null) {
+    const rel = /['"](?:\.{1,2}\/|\.?\w[^'"\n]*\/)['"]/.exec(code)
+    return rel ? rel[1] : null
+  }
+  return quotedPathHit(code, base, denyReadPaths)
+}
+
+/**
+ * The working directory a body of *shell text* leaves behind, or null when it
+ * cannot be decided. Shared by `source <file>` and `source /dev/fd/3 3<<<…`.
+ */
+function cdEffectOfText(body: string, at: string | null, depth: number): string | null {
+  if (depth > 8) return null
+  if (/\b(?:pushd|popd|cd\s+-)\b/.test(body)) return null
+  for (const seg of shellSegments(stripHeredocBodies(body))) {
+    const toks = shellWords(seg).filter((t) => t.text !== '')
+    for (let i = 0; i < toks.length; i++) {
+      let ci = i
+      while (LOCAL_PREFIX_WORDS.has(toks[ci]?.text.toLowerCase() ?? '')) ci++
+      const verb = cleanWord(toks[ci]?.text ?? '').toLowerCase()
+      if (verb === 'source' || verb === '.') {
+        const raw = cleanWord(toks[ci + 1]?.text ?? '')
+        if (!raw || /[$`*?[\]{}]/.test(raw)) return null
+        if (STDIN_PSEUDO.has(raw)) return null
+        if (at === null && !raw.startsWith('/') && !raw.startsWith('~')) return null
+        const nested = sourceCdEffect(
+          canonicalForCompare(shellToAbsolute(raw, at ?? '/')),
+          at,
+          depth + 1,
+        )
+        if (nested === null) return null
+        at = nested
+        continue
+      }
+      if (verb !== 'cd') continue
+      let j = ci + 1
+      while (j < toks.length && toks[j].text.startsWith('-') && toks[j].text !== '-') j++
+      const target = cleanWord(toks[j]?.text ?? '')
+      if (!target || target === '-' || /\$/.test(target)) return null
+      if (at === null && !target.startsWith('/') && !target.startsWith('~')) return null
+      at = canonicalForCompare(shellToAbsolute(target, at ?? '/'))
+    }
+  }
+  return at
+}
 const DEV_FD_RE = /^\/dev\/fd\/(\d+)$/
 const OPT_VALUE_FLAGS = new Set(['--rcfile', '--init-file', '--startup-file'])
 const LOCAL_PREFIX_WORDS = new Set(['builtin', 'command', 'exec'])
@@ -8534,41 +8633,10 @@ function sourceCdEffect(p: string, cur: string | null, depth = 0): string | null
     // out (and `&&` stops) or sources something we cannot see.
     return null
   }
-  if (/\b(?:pushd|popd|cd\s+-)\b/.test(body)) return null
-  let at = cur
   // A sourced script's `cd` counts wherever it sits: at the head of a command,
   // but also inside `if`/`case`/`while` bodies in the same script. A script it
   // sources in turn is followed, because that `cd` lands in this shell too.
-  for (const seg of shellSegments(stripHeredocBodies(body))) {
-    const toks = shellWords(seg).filter((t) => t.text !== '')
-    for (let i = 0; i < toks.length; i++) {
-      let ci = i
-      if (LOCAL_PREFIX_WORDS.has(toks[ci]?.text.toLowerCase() ?? '')) ci++
-      const verb = cleanWord(toks[ci]?.text ?? '').toLowerCase()
-      if (verb === 'source' || verb === '.') {
-        const raw = cleanWord(toks[ci + 1]?.text ?? '')
-        // A path the shell builds at run time has no statically known effect.
-        if (!raw || /\$|[*?[\]{}`]/.test(raw)) return null
-        if (at === null && !raw.startsWith('/') && !raw.startsWith('~')) return null
-        const nested = sourceCdEffect(
-          canonicalForCompare(shellToAbsolute(raw, at ?? '/')),
-          at,
-          depth + 1,
-        )
-        if (nested === null) return null
-        at = nested
-        continue
-      }
-      if (verb !== 'cd') continue
-      let j = ci + 1
-      while (j < toks.length && toks[j].text.startsWith('-') && toks[j].text !== '-') j++
-      const target = cleanWord(toks[j]?.text ?? '')
-      if (!target || target === '-' || /\$/.test(target)) return null
-      if (at === null && !target.startsWith('/') && !target.startsWith('~')) return null
-      at = canonicalForCompare(shellToAbsolute(target, at ?? '/'))
-    }
-  }
-  return at
+  return cdEffectOfText(body, cur, depth)
 }
 
 /**
@@ -8627,6 +8695,15 @@ function detectShellBoundaryViolation(
 
   let cur: string | null = cwdCanon
   const vars = new Map<string, string>()
+  // Every directory this command passes through, including "unknown". A trap
+  // can fire at any of them (EXIT at the last, DEBUG before any command, ERR on
+  // a failure), so its action is judged against all of them rather than the
+  // final one -- and an unknown directory anywhere makes a relative path there
+  // unverifiable.
+  const cwdHistory: (string | null)[] = [cwdCanon]
+  const noteCwd = (v: string | null): void => {
+    if (!cwdHistory.some((h) => h === v)) cwdHistory.push(v)
+  }
   // `trap '…' EXIT` runs its action when the shell exits, i.e. with whatever
   // working directory the command has reached by then; collected here and
   // adjudicated after the walk, against the final directory.
@@ -8674,7 +8751,7 @@ function detectShellBoundaryViolation(
     /** The directory a `cd`/`pushd` at `idx` moves to: undefined = not one. */
     const cdTargetAt = (idx: number): string | null | undefined => {
       let ci = idx
-      if (LOCAL_PREFIX_WORDS.has((toks[ci]?.text ?? '').toLowerCase())) ci++
+      while (LOCAL_PREFIX_WORDS.has((toks[ci]?.text ?? '').toLowerCase())) ci++
       const cdVerb = cleanWord(toks[ci]?.text ?? '').toLowerCase()
       if (cdVerb !== 'cd' && cdVerb !== 'pushd' && cdVerb !== 'popd') return undefined
       if (cdVerb === 'popd') return null
@@ -8702,6 +8779,7 @@ function detectShellBoundaryViolation(
     const headCd = cdTargetAt(head)
     if (headCd !== undefined) {
       cur = headCd
+      noteCwd(cur)
       continue
     }
 
@@ -8710,7 +8788,10 @@ function detectShellBoundaryViolation(
     if (toks.some((t) => t.text === 'case' || t.text === 'esac' || /\)$/.test(t.text))) {
       for (let k = 0; k < toks.length; k++) {
         const next = cdTargetAt(k)
-        if (next !== undefined) cur = next
+        if (next !== undefined) {
+          cur = next
+          noteCwd(cur)
+        }
       }
     }
 
@@ -8736,6 +8817,8 @@ function detectShellBoundaryViolation(
         break
       }
     }
+
+    if (base !== cur) noteCwd(base)
 
     if (verb === 'trap') {
       const action = toks.slice(head + 1).find((t) => !t.text.startsWith('-'))
@@ -8805,8 +8888,10 @@ function detectShellBoundaryViolation(
       let codeTok: string | null = null
       for (let j = 0; j < rest.length; j++) {
         const t = rest[j]
-        if (t.text === '-c' || ((name === 'perl' || name === 'node' || name === 'nodejs' || name === 'ruby') && t.text === '-e')) {
-          codeTok = rest[j + 1]?.text ?? ''
+        // `-lc`, `-we`, `-pe`, `--eval=…` all carry the same program as `-c`.
+        const flag = codeFlagAt(name, rest, j)
+        if (flag) {
+          codeTok = flag.code ?? ''
           break
         }
         if (t.text.startsWith('-')) {
@@ -8818,13 +8903,16 @@ function detectShellBoundaryViolation(
         break
       }
       if (codeTok !== null) {
+        if (!codeTok) {
+          return { reason: `${name} takes inline code but none is visible; it cannot be verified`, mutates: false }
+        }
         // `python3 -c` is the disclosed B8 residual; shells and perl -e are code.
         if (!SHELL_VERBS.has(name) && name !== 'perl') {
           // Its literal paths are still operands: a relative one resolves
           // against the directory this command actually runs in.
-          const hit = quotedPathHit(codeTok, base ?? cwdCanon, denyReadPaths)
+          const hit = interpretCodePaths(codeTok, base, denyReadPaths)
           if (hit !== null) {
-            return { reason: `${name} -c reads a sensitive path: ${hit}`, mutates: false }
+            return { reason: `${name} inline code reads a sensitive path: ${hit}`, mutates: false }
           }
           continue
         }
@@ -8849,6 +8937,12 @@ function detectShellBoundaryViolation(
           if (why) return { reason: `here-string on fd ${pseudoFd} ${why}`, mutates: false }
           const nested = detectShellBoundaryViolation(here, denyReadPaths, base ?? cwdCanon, depth + 1)
           if (nested) return nested
+          // `source /dev/fd/3 3<<< 'cd DIR'` runs that text in *this* shell, so
+          // its `cd` is this shell's new directory.
+          if (sources) {
+            cur = cdEffectOfText(here, base, depth + 1)
+            noteCwd(cur)
+          }
         } else if (stdin.heredocs.has(pseudoFd)) {
           return {
             reason: `${name} reads a here-document from fd ${pseudoFd}; it cannot be verified statically`,
@@ -8859,6 +8953,10 @@ function detectShellBoundaryViolation(
           if (source) {
             const r = scanOne(source)
             if (r) return r
+            if (sources) {
+              cur = sourceCdEffect(canonAbs(cleanWord(source), base ?? '/'), base, depth)
+              noteCwd(cur)
+            }
           } else if (pseudoFd !== '0' || !/<<-?/.test(seg)) {
             return { reason: `${name} reads a script from fd ${pseudoFd}; it cannot be verified statically`, mutates: false }
           }
@@ -8910,6 +9008,101 @@ function detectShellBoundaryViolation(
       }
     }
 
+    // 4b) a program that reads a file by name: `awk`'s `getline < file` and
+    //     `sed`'s `r file` / `w file` / `e cmd`. The program text is a language
+    //     of its own, so the operand is taken from the program and resolved
+    //     against the directory this segment runs in; a target the gate cannot
+    //     name (a `-v` variable, `ENVIRON`, an unquoted word) fails closed.
+    // `env [-C DIR] [-i] VAR=… awk …` runs awk: the program check follows the
+    // wrapper to the command word it actually starts.
+    let effAt = head
+    let effVerb = verb
+    if (verb === 'env') {
+      let k = head + 1
+      while (k < toks.length) {
+        const t = toks[k].text
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || t === '-i' || t === '--ignore-environment') { k++; continue }
+        if (t === '-C' || t === '--chdir' || t === '--directory') { k += 2; continue }
+        if (/^(?:-C|--chdir=|--directory=)/.test(t) || t.startsWith('-')) { k++; continue }
+        break
+      }
+      const name = cleanWord(toks[k]?.text ?? '').split('/').pop()!.toLowerCase()
+      if (name && name !== 'env') {
+        effAt = k
+        effVerb = name
+      }
+    }
+    if (effVerb === 'awk' || effVerb === 'gawk' || effVerb === 'sed' || effVerb === 'gsed') {
+      let prog: string | null = null
+      let progFromFile = false
+      let hasV = false
+      for (let j = effAt + 1; j < toks.length; j++) {
+        const t = toks[j].text
+        if (t === '-v') {
+          hasV = true
+          j++                    // `-v name=value`: the value is not the program
+          continue
+        }
+        if (t === '-f' || t === '--file' || /^--file=/.test(t) || /^-f[A-Za-z0-9_.-]/.test(t)) {
+          progFromFile = true
+          break
+        }
+        if (t === '-e' || t === '--expression' || /^--expression=/.test(t)) {
+          prog = toks[j + 1]?.text ?? (t.includes('=') ? t.slice(t.indexOf('=') + 1) : null)
+          continue
+        }
+        if (t.startsWith('-')) continue
+        if (prog === null) prog = t
+      }
+      if (progFromFile) {
+        return { reason: `${effVerb} reads its program from a file; the program cannot be verified`, mutates: false }
+      }
+      if (prog) {
+        const asLiteral = (raw: string): string | null => {
+          const quotedLit = /^(['"])([^'"]*)\1$/.exec(raw)
+          if (quotedLit) return quotedLit[2]
+          // An unquoted word is a file name only when it looks like one; a bare
+          // identifier is a program variable (`-v f=…`, `ENVIRON[…]`).
+          return /[./~]/.test(raw) && /^[\w.~/@{}+-]+$/.test(raw) ? raw : null
+        }
+        const operandOf = (re: RegExp): { found: boolean; literal: string | null } => {
+          const m = re.exec(prog!)
+          if (!m) return { found: false, literal: null }
+          return { found: true, literal: asLiteral(m[1]) }
+        }
+        const reads: Array<{ found: boolean; literal: string | null; label: string }> = []
+        if (effVerb === 'awk' || effVerb === 'gawk') {
+          reads.push({ ...operandOf(/\bgetline\b[^;\n]*<\s*([^\s;()]+)/), label: 'awk getline' })
+        } else {
+          for (const m of prog.matchAll(/(?:^|[;\n{}])\s*(?:[0-9$,/!]*)\s*([rw])\s+([^\s;]+)/g)) {
+            reads.push({ found: true, literal: asLiteral(m[2]), label: `sed ${m[1]}` })
+          }
+          if (/(?:^|[;\n{}])\s*(?:[0-9$,/!]*)\s*e(?:\s|$)/.test(prog)) {
+            return { reason: 'sed e executes a shell command; it cannot be verified', mutates: false }
+          }
+        }
+        for (const r of reads) {
+          if (!r.found) continue
+          if (r.literal === null) {
+            return {
+              reason: `${r.label} reads a name the gate cannot resolve${hasV ? ' (a -v variable)' : ''}; the target cannot be verified`,
+              mutates: false,
+            }
+          }
+          if (base === null) {
+            return { reason: `${r.label} reads ${r.literal} while the working directory is not statically known`, mutates: false }
+          }
+          const abs = canonAbs(r.literal, base)
+          if (resolvesToSensitive(abs)) {
+            return {
+              reason: `${r.label} reads a sensitive path: ${r.literal}`,
+              mutates: false,
+            }
+          }
+        }
+      }
+    }
+
     // 5) relative or `..` path that lands on a sensitive prefix
     for (const [i, t] of toks.entries()) {
       const text = cleanWord(t.text)
@@ -8954,16 +9147,72 @@ function detectShellBoundaryViolation(
     }
   }
 
+  // 6b) a heredoc fed to an interpreter is that interpreter's program. Its
+  //     relative literals resolve against the directory the command runs in,
+  //     which may have moved (`cd H && python3 <<'PY'`).
+  {
+    const re = /<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g
+    let m: RegExpExecArray | null
+    re.lastIndex = 0
+    while ((m = re.exec(rawCommand)) !== null) {
+      const delim = m[1] ?? m[2] ?? m[3]
+      if (!delim) continue
+      const consumer = heredocConsumer(rawCommand, m.index)
+      if (!consumer || SHELL_VERBS.has(consumer) || !INTERP_VERBS.has(consumer)) continue
+      const esc = delim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const rest = rawCommand.slice(m.index + m[0].length)
+      const tm = rest.match(new RegExp(`\n[ \\t]*${esc}\r?(?=\n|$)`))
+      if (!tm) continue
+      const body = rest.slice(0, tm.index)
+      for (const h of cwdHistory) {
+        if (h === null) {
+          if (/['"](?:\.{0,2}\/|\.\w)/.test(body)) {
+            return {
+              reason: `${consumer} heredoc uses a relative path while the working directory is not statically known`,
+              mutates: false,
+            }
+          }
+          continue
+        }
+        const hit = interpretCodePaths(body, h, denyReadPaths)
+        if (hit !== null) {
+          return { reason: `${consumer} heredoc reads a sensitive path: ${hit}`, mutates: false }
+        }
+      }
+    }
+  }
+
   // 7) `trap '…' EXIT` runs its action when the shell exits, i.e. in whatever
   //    directory the command has reached by then, so it is adjudicated against
   //    the final `cur`, not the directory the trap was armed in.
   for (const action of trapActions) {
     const why = unverifiablePayload(action, denyReadPaths)
     if (why) return { reason: `trap action ${why}; it cannot be verified statically`, mutates: false }
-    const nested = detectShellBoundaryViolation(action, denyReadPaths, cur ?? cwdCanon, depth + 1)
-    if (nested) return nested
-    const hit = quotedPathHit(action, cur ?? cwdCanon, denyReadPaths)
-    if (hit !== null) return { reason: `trap action reads a sensitive path: ${hit}`, mutates: false }
+    const pathLike = /['"]?(?:\.{0,2}\/|\.\w|\/)[^\s'"]*/.test(action)
+    // A trap armed inside a nested payload (a sourced script, a `bash -c`
+    // body) outlives that payload, so its directory is outside anything this
+    // walk can bound.
+    if (depth > 0 && pathLike) {
+      return {
+        reason: 'trap action is armed inside a nested payload and runs in a directory this gate cannot bound',
+        mutates: false,
+      }
+    }
+    for (const h of cwdHistory) {
+      if (h === null) {
+        if (pathLike) {
+          return {
+            reason: 'trap action uses a relative path while the working directory is not statically known',
+            mutates: false,
+          }
+        }
+        continue
+      }
+      const nested = detectShellBoundaryViolation(action, denyReadPaths, h, depth + 1)
+      if (nested) return nested
+      const hit = quotedPathHit(action, h, denyReadPaths)
+      if (hit !== null) return { reason: `trap action reads a sensitive path: ${hit}`, mutates: false }
+    }
   }
   return null
 }
@@ -9001,6 +9250,10 @@ function scanScriptFile(p: string, denyReadPaths: string[], cwd = dirname(p), de
   }
   const hits = scanCodeForSensitivePaths(body, denyReadPaths)
   if (hits.length > 0) return `script ${p} references a sensitive path: ${hits[0]}`
+  // A literal relative operand in the script (`open('.npmrc')`) resolves
+  // against the directory the script runs in, which the caller tracks.
+  const rel = quotedPathHit(body, cwd, denyReadPaths)
+  if (rel !== null) return `script ${p} reads a sensitive path: ${rel}`
   if (/\bbase64\b[^|]*\|/.test(body) && /\b(?:sh|bash|zsh|python3?)\b/.test(body)) {
     return `script ${p} decodes and executes inline code`
   }

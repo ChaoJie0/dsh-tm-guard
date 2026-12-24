@@ -25,6 +25,19 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **Code payloads as one family: option clusters, interpreter heredocs, script files, `awk`/`sed` reads, trap scope,
+  sourced descriptors (L5-b r11).**  The tenth review read the fixture through eight carriers that all reduced to one
+  gap: a code payload handed to a program whose relative names were never resolved against the directory it would run
+  in.  Short options are now parsed as **clusters** (`bash -lc`, `sh -ec`, `bash -euc`, `python3 -uc`/`-Bc`,
+  `perl -E`/`-we`, `ruby -we`, `node -p`/`-pe`, `--eval=`), so a merged flag carries code exactly like `-c`/`-e`.  A
+  **heredoc fed to an interpreter**, a **script file** (shell, Python, Tcl), and an **`awk` `getline < file`** or
+  **`sed` `r`/`w`** operand are all resolved against the tracked working directory; a target the gate cannot name
+  (a `-v` variable, `ENVIRON[…]`, an unquoted identifier, a program file) fails closed.  `env` wrappers are followed
+  to the program they start.  Working-directory tracking now covers a sourced body arriving through a descriptor or
+  stdin and stacked wrapper words (`command builtin cd`).  A `trap` action is judged in every directory the command
+  passes through (DEBUG/ERR/EXIT fire at different points), an action armed inside a nested payload denies, and an
+  unknown directory makes a relative action path fail closed.  Perf gate: 0.91 ms/op strict, ceiling 2.5.
+### Security
 - **Nested `source`, `trap` bodies, interpreter `-c`/`-e` relative paths, `awk getline`, symlinked plain names (L5-b r10).**
   The ninth review round read the same 12-byte fixture through five carriers the r9 rules did not cover.  `cd` inside a
   nested or indirect `source` is now followed (depth 8) and a `source` target that is unreadable or not a literal makes
