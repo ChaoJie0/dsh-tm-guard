@@ -8155,6 +8155,25 @@ export function classifyBashCommand(
   const catastrophic = matchCatastrophic(command)
   if (catastrophic) return catastrophic
 
+  // L5-b r2 B1/B2 (round 3): a read/write target built at shell runtime — a
+  // substitution, `${NAME:?}`-style expansion, `$'…'` quoting, `xargs`, `eval`,
+  // `printf -v`, `find -exec` — cannot be resolved statically, so the call is
+  // `unknown` (deny). Runs on the CALLER's text before any normalization and
+  // before path extraction: a write destination is classified `file_write` and
+  // allowed inside a protected prefix, which is exactly where a runtime-built
+  // destination escaped the check when this rule ran late (L5-b r3 §3.2).
+  // Literal destinations and `$(pwd)`/`$PWD` stay allowed; a substitution in
+  // the CONTENT of a write does not count (only the destination token does).
+  const literalOnly = detectLiteralOnlyViolation(rawCommand)
+  if (literalOnly) {
+    return {
+      category: 'unknown',
+      reason: `${literalOnly.reason} (literal-only path rule)`,
+      targetPaths: [],
+      mutates: literalOnly.mutates,
+    }
+  }
+
   // f-round-6 B-F5-1: heredoc bodies are opaque code hidden by the collapse
   // below — adjudicate them (exec family / python shell-out / destructive /
   // network) before the body text is lost.
@@ -8191,10 +8210,6 @@ export function classifyBashCommand(
   // absolute path or shells out — cross-segment, checked on the whole line.
   const stdinEditor = detectStdinEditorEscape(command)
   if (stdinEditor) return stdinEditor
-
-  // Keep the caller's original text: the normalizers below rewrite `sh -c`
-  // bodies and env forms, which would hide `xargs … sh -c 'cat $F'`.
-  const rawCommandForLiteralCheck = rawCommand
 
   const segments = splitCommandSegments(command)
 
@@ -8391,26 +8406,6 @@ export function classifyBashCommand(
       category: 'unknown',
       reason: `path built from an unresolved variable or substitution (cannot resolve target): ${dynamicPath}`,
       targetPaths: [],
-    }
-  }
-
-  // L5-b r2 B1/B2 (round 3): a read/write target built by a substitution,
-  // `${NAME:?}`-style expansion or `$'…'` cannot be resolved statically, even
-  // when the construct looks harmless. Adjudicated after the sensitive-path
-  // deny (a literal sensitive path keeps its forced-deny reason) and after the
-  // unresolved-variable rule, but before any allow.
-  // Only a would-be ALLOW is overridden: an already-denied command keeps its
-  // more specific category (e.g. `file_write` for an xargs-fed archive verb).
-  const literalOnly =
-    worst.category === 'read' || worst.category === 'local_exec'
-      ? detectLiteralOnlyViolation(rawCommandForLiteralCheck ?? command)
-      : null
-  if (literalOnly) {
-    return {
-      category: 'unknown',
-      reason: `${literalOnly.reason} (literal-only path rule)`,
-      targetPaths: [],
-      mutates: literalOnly.mutates,
     }
   }
 
