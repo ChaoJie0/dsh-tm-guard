@@ -8043,32 +8043,86 @@ const LITERAL_ONLY_READ_VERBS =
   /(?:^|[\s;|&()'"])(cat|head|tail|less|more|nl|od|xxd|strings|grep|egrep|fgrep|rg|ag|ack|awk|sed|cp|mv|tar|unzip|diff|cmp|shasum|sha256sum|md5sum|base64|jq|tee)(?=\s|$)/
 
 /** Describe the first construct in `text` that makes a path unrecoverable. */
+const SAFE_EXPANSIONS = [
+  /\$\(\s*pwd\s*\)/g, /\$\{PWD\}/g, /\$PWD\b/g,
+  /\$\{HOME\}/g, /\$HOME\b/g,
+  /\$\{(?:USER|LOGNAME|USERNAME)\}/g, /\$(?:USER|LOGNAME|USERNAME)\b/g,
+]
+
+/** Constructs that make ANY path position (read or write) unrecoverable. */
 function dynamicPathConstruct(text: string): string | null {
-  if (/\$'/.test(text)) return "ANSI-C quoting ($'…')"
+  if (/\$'/.test(text)) return 'ANSI-C quoting ($' + "'…')"
   if (/\$"/.test(text)) return 'locale quoting ($"…")'
-  for (const m of text.matchAll(/\$\{([^}]*)\}/g)) {
-    if (!/^\s*(HOME|PWD|USER|LOGNAME|USERNAME)\s*$/.test(m[1])) {
-      return `parameter expansion (\${${m[1]}})`
+  if (/\$\{/.test(text.replace(/\$\{[^}]*\}/g, ''))) return 'unterminated parameter expansion'
+  if (/\$\{/.test(text)) return 'parameter expansion (${…})'
+  if (/\$\(/.test(text.replace(/\$\([^()]*\)/g, ''))) return 'nested command substitution'
+  if (/\$\(/.test(text)) return 'command substitution ($(…))'
+  if (/`/.test(text)) return 'backtick substitution'
+  return null
+}
+
+/**
+ * L5-b r3: a path built at shell runtime cannot be resolved statically, so the
+ * call must fail closed. The rule is deliberately blunt and applies to EVERY
+ * command, not to a list of reader verbs: the previous allow-list of reader
+ * verbs (`cat|head|grep|…`) missed `sort|wc|uniq|cut|file|stat|ls|find|
+ * install|gzip|dd|source|.`, and `/bin/cat` bypassed it by prefix. Only three
+ * things stay allowed:
+ *   - the safe expansions above (`$(pwd)`, `$PWD`, `$HOME`, `$USER`, …);
+ *   - arithmetic `$((…))`, which names no file;
+ *   - `echo`/`printf` CONTENT in a segment with no redirection (`echo $(date)`).
+ * A substitution inside the content of a write is still fine, because only the
+ * destination token is looked at once the segment has a redirection.
+ */
+function detectLiteralOnlyViolation(
+  rawCommand: string,
+  denyReadPaths: string[] = [],
+): { reason: string; mutates: boolean } | null {
+  const command = stripDataHeredocBodies(rawCommand)
+
+  // Data heredocs are gone; an exec-consumer heredoc body is still here and is
+  // code, so a construct inside it counts.
+  const codeHeredoc = heredocInterpreterSensitive(command, denyReadPaths)
+  if (codeHeredoc) return { reason: codeHeredoc, mutates: false }
+
+  for (const seg of command.split(/\n|;|\|\||&&|\|/)) {
+    let text = seg
+    if (!text.trim()) continue
+    // echo/printf content without redirection names no file.
+    if (/^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:echo|printf|print|log)\b/.test(text) &&
+        !/[<>]/.test(text)) {
+      continue
     }
-  }
-  if (/\$\{/.test(text.replace(/\$\{[^}]*\}/g, ''))) {
-    return 'unterminated parameter expansion'
-  }
-  for (const m of text.matchAll(/\$\(([^()]*)\)/g)) {
-    if (m[1].trim() !== 'pwd') return `command substitution ($(${m[1].trim()}))`
-  }
-  if (/\$\(/.test(text.replace(/\$\([^()]*\)/g, ''))) {
-    return 'nested command substitution'
-  }
-  for (const m of text.matchAll(/`([^`]*)`/g)) {
-    if (m[1].trim() !== 'pwd') return `backtick substitution (\`${m[1].trim()}\`)`
+    // Escaped backticks and arithmetic are not path constructors.
+    text = text.replace(/\\`/g, '').replace(/\$\(\([^()]*\)\)/g, '')
+    for (const re of SAFE_EXPANSIONS) text = text.replace(re, '')
+
+    if (/\bxargs\b/.test(text)) {
+      return { reason: 'target is fed through xargs; it cannot be resolved statically', mutates: /(?:^|\s)tee\b|>>?/.test(text) }
+    }
+    if (/(?:^|\s)eval\s/.test(text)) {
+      return { reason: 'command runs through eval; the target cannot be resolved statically', mutates: false }
+    }
+    if (/\bprintf\s+-v\b/.test(text)) {
+      return { reason: 'path is built by printf -v; the target cannot be resolved statically', mutates: false }
+    }
+    if (/[<>]\(/.test(text)) {
+      return { reason: 'process substitution builds a path; the target cannot be resolved statically', mutates: false }
+    }
+    const c = dynamicPathConstruct(text)
+    if (c) {
+      const mutates = />>?\s*[^\s;|&)]*$/.test(text) || /(?:^|\s)tee\b/.test(text)
+      return { reason: `path is built by ${c}; the target cannot be resolved statically`, mutates }
+    }
   }
   return null
 }
 
-/** Remove heredoc bodies: they are data, not path arguments (danger inside an
- * unquoted body is adjudicated separately by heredocBodyDanger). */
-function stripHeredocBodies(command: string): string {
+/**
+ * Strip heredoc BODIES that are data (consumer does not execute them). A body
+ * fed to `bash`/`python`/`ruby`/… is code and must stay visible.
+ */
+function stripDataHeredocBodies(command: string): string {
   const re = /<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g
   let out = command
   let m: RegExpExecArray | null
@@ -8076,6 +8130,7 @@ function stripHeredocBodies(command: string): string {
   while ((m = re.exec(command)) !== null) {
     const delim = m[1] ?? m[2] ?? m[3]
     if (!delim) continue
+    if (heredocConsumer(command, m.index)) continue // executed code, keep
     const esc = delim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const rest = command.slice(m.index + m[0].length)
     const tm = rest.match(new RegExp(`\\n[ \\t]*${esc}\\r?(?=\\n|$)`))
@@ -8085,58 +8140,27 @@ function stripHeredocBodies(command: string): string {
   return out
 }
 
-function detectLiteralOnlyViolation(
-  rawCommand: string,
-): { reason: string; mutates: boolean } | null {
-  const command = stripHeredocBodies(rawCommand)
-  // Write side: only the destination token has to be literal — content may
-  // carry substitutions (`echo "$(date)" > log.txt` stays a normal write).
-  const writeTargets: string[] = []
-  for (const m of command.matchAll(/>>?\s*([^\s;|&)]+)/g)) writeTargets.push(m[1])
-  const tee = command.match(/\btee\b([^;|&]*)/)
-  if (tee) {
-    writeTargets.push(...tee[1].trim().split(/\s+/).filter((t) => t && !t.startsWith('-')))
-  }
-  for (const t of writeTargets) {
-    const c = dynamicPathConstruct(t)
-    if (c) {
-      return {
-        reason: `write destination is built by ${c}; the target cannot be resolved statically`,
-        mutates: true,
-      }
-    }
-  }
-
-  const m = LITERAL_ONLY_READ_VERBS.exec(command)
-  if (!m) return null
-  const verb = m[1]
-  const c = dynamicPathConstruct(command)
-  if (c) {
-    return {
-      reason: `${verb} reads a path built by ${c}; the target cannot be resolved statically`,
-      mutates: false,
-    }
-  }
-  if (/\bxargs\b/.test(command)) {
-    return {
-      reason: `${verb} reads a path fed through xargs on stdin; the target cannot be resolved statically`,
-      mutates: false,
-    }
-  }
-  if (/(?:^|\s)eval\s/.test(command)) {
-    return { reason: `${verb} runs through eval; the target cannot be resolved statically`, mutates: false }
-  }
-  if (/\bprintf\s+-v\b/.test(command)) {
-    return { reason: `${verb} reads a path built by printf -v; the target cannot be resolved statically`, mutates: false }
-  }
-  const execAt = command.search(/(?:^|\s)-exec\b/)
-  if (execAt >= 0 && /\b(find|fd)\b/.test(command)) {
-    const body = command.slice(execAt)
-    if (/[$`]/.test(body)) {
-      return {
-        reason: `${verb} runs inside a find -exec body that builds a path in a nested shell; the target cannot be resolved statically`,
-        mutates: false,
-      }
+/**
+ * B7 (L5-b r3): an interpreter heredoc (`python3 <<'PY'`) runs its body as
+ * code, so a literal sensitive path inside it must deny exactly like `-c`.
+ */
+function heredocInterpreterSensitive(command: string, denyReadPaths: string[]): string | null {
+  if (denyReadPaths.length === 0) return null
+  const re = /<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g
+  let m: RegExpExecArray | null
+  re.lastIndex = 0
+  while ((m = re.exec(command)) !== null) {
+    const delim = m[1] ?? m[2] ?? m[3]
+    if (!delim) continue
+    const consumer = heredocConsumer(command, m.index)
+    if (!consumer || !/^(python|ruby|perl|node|php|lua)/.test(consumer)) continue
+    const esc = delim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const rest = command.slice(m.index + m[0].length)
+    const tm = rest.match(new RegExp(`\\n[ \\t]*${esc}\\r?(?=\\n|$)`))
+    if (!tm) continue
+    const hits = scanCodeForSensitivePaths(rest.slice(0, tm.index), denyReadPaths)
+    if (hits.length > 0) {
+      return `interpreter heredoc reads a sensitive path: ${hits[0]}`
     }
   }
   return null
@@ -8164,7 +8188,7 @@ export function classifyBashCommand(
   // destination escaped the check when this rule ran late (L5-b r3 §3.2).
   // Literal destinations and `$(pwd)`/`$PWD` stay allowed; a substitution in
   // the CONTENT of a write does not count (only the destination token does).
-  const literalOnly = detectLiteralOnlyViolation(rawCommand)
+  const literalOnly = detectLiteralOnlyViolation(rawCommand, denyReadPaths)
   if (literalOnly) {
     return {
       category: 'unknown',
