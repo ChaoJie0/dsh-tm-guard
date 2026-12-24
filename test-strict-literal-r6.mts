@@ -55,14 +55,26 @@ test('r6 B4: scripts run through quoting, wrappers, nesting or `cd`', () => {
   assert.equal(denied(`bash ${H}/run2.sh`), true)
   assert.equal(denied(`bash ${H}/read-large.sh`), true)
   assert.equal(denied(`bash ${H}/read-glob.sh`), true)
-  assert.equal(denied(`bash ${H}/read-rel.sh`), true)
+  // A script keeps the caller's working directory, so the relative script is
+  // only dangerous when it is run from the sensitive directory itself.
+  assert.equal(denied(`cd ${H} && bash read-rel.sh`), true)
   assert.equal(denied(`bash ${H}/read-cd.sh`), true)
+  // stdin, redirected stdin and `-c` after the operand
+  assert.equal(denied(`bash < ${H}/read.sh`), true)
+  assert.equal(denied(`bash 0< ${H}/read.sh`), true)
+  assert.equal(denied(`bash /dev/stdin < ${H}/read.sh`), true)
+  assert.equal(denied(`bash -s < ${H}/read.sh`), true)
+  assert.equal(denied(`bash -o pipefail ${H}/read.sh`), true)
+  assert.equal(denied(`bash -euo pipefail ${H}/read.sh`), true)
+  assert.equal(denied(`bash ${H}/read.sh -c foo`), true)
 })
 
 test('r6 B5: quoting does not protect a glob or brace word', () => {
   assert.equal(denied(`cat "${H}/".npm*`), true)
   assert.equal(denied(`cat ${H}/.npm''*`), true)
-  assert.equal(denied(`cat "${H}/{.npmrc,.ssh/id_rsa}"`), true)
+  assert.equal(denied(`cat "${H}"/{.npmrc,.ssh/id_rsa}`), true)
+  // Braces are not expanded inside quotes, so this is one literal word.
+  assert.equal(denied(`cat "${H}/{.npmrc,.ssh/id_rsa}"`), false)
 })
 
 test('r6 B6: recursion over a relative directory is resolved against cwd', () => {

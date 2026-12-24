@@ -25,6 +25,16 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **Script operands, stdin and symlinks (L5-b r6).** A script is now selected
+  the way the shell selects it: option values (`-o pipefail`, `-O extglob`,
+  `-W ignore`) are skipped, input redirection and `/dev/stdin` are followed, and
+  a `-c` *after* the operand is a script argument, not code. A script body is
+  adjudicated as strictly as inline `-c` code, keeps the caller's working
+  directory, and is followed up to 8 levels of nesting. Symlinked directories
+  are canonicalised before comparison, and the working directory is tracked
+  through `cd -P`/`cd --`/`cd "$V"`/subshells/`builtin cd`/`pushd`/`if cd` and
+  a sourced script's own `cd`; an unknown working directory makes later
+  relative paths fail closed. Braces are no longer expanded inside quotes.
 - **Quote-aware, positional, cwd-aware carriers (L5-b r5).** The fifth round
   reopened the r4 shapes through quoting, relative paths, `cd`, wrappers and
   nesting. The boundary check is now positional (any word, not only the head
