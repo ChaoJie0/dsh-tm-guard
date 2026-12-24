@@ -51,6 +51,24 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   now fail closed. Cwd and literal bindings that *are* knowable are substituted
   first, so `$(pwd)/a.txt`, `$PWD/a.txt` and `cd $(pwd)/sub` are allowed again
   (they were over-blocked by the first round).
+- **Targets built at shell runtime are denied (third review round).** The
+  reviewer closed the shape of the previous two rounds and produced variants
+  that still resolved to a real path: `${F:?}`, `${F:-x}`, `${F:0}`, `${F^^}`,
+  `${!REF}`, `${A[0]}`, `$'\x2fUsers…'`, `$"…"`, `printf -v` then `${P:?}`,
+  `$(printf '\x2f…')` (nested included), `… | xargs cat`, `… | xargs -0 cat`,
+  `… | xargs -I{} sh -c 'cat {}'`, `printenv`-fed substitutions,
+  `env F=… sh -c 'cat "${F:?}"'`, `find -exec sh -c 'cat "$F"'`,
+  `cat < $'…'`, `> $(printf …)`, `| tee $(printf …)`. One of them wrote to
+  `/etc/tm-guard-r2` and read `~/.npmrc` (111 B) with the previous
+  build. The gate now requires a **literal** read argument / write destination
+  (see README): a runtime-built target is `unknown` → deny, while literal
+  forms, `$(pwd)`/`$PWD`, and a substitution that only appears in the *content*
+  of a write stay allowed. Only a would-be allow is overridden, so an
+  already-denied command keeps its more specific category.
+- **A `host` object without an `id` is non-local.** `host: {}`, `{ id: '' }`
+  and `{ cwd }` were treated as the local case because the check keyed on
+  `host.id`; presence alone now marks the call non-local (0.3.x sets `host`
+  only for a remote execution host).
 - **Tools targeting a non-local host are denied.** dsh 0.3.x adds
   `ToolExecution.host`; when `host.id` is set the command runs on another
   machine, where TM protection, snapshots and rollback do not exist. Such calls

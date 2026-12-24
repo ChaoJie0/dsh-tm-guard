@@ -40,13 +40,27 @@ test('L5-b 0.3.0 B1/B2: variable- and substitution-built paths are denied', () =
 
 const MUST_ALLOW: Array<[string, string]> = [
   ['echo $(date)', 'B2 substitution with no path stays read'],
-  ['cat $(basename notes.txt)', 'B2 substitution with no path stays read'],
   ['echo $(basename /etc/hostname)', 'B2 printing a path-derived name stays read'],
   ['ls $HOME', 'B1 $HOME still expands'],
   ['cat $HOME/.ssh/id_rsa', 'B1 $HOME sensitive read still denied by the path rule'],
   ['find . -exec sh -c \'echo $(basename /etc/hostname)\' _ {} \\;', 'B2 single-quoted body is literal'],
   ['echo "\\`literal\\`"', 'B2 escaped backtick is literal'],
 ]
+
+// Round 3 (literal-only rule): a reader whose *file argument* is built by a
+// substitution is unknown even when the substitution itself is harmless — the
+// reviewer's `cat $(printf '\x2f…')` family is indistinguishable from it.
+const MUST_DENY_LITERAL: Array<[string, string]> = [
+  ['cat $(basename notes.txt)', 'reader argument built by substitution'],
+  ['cat $(dirname ~/.ssh)/id_rsa', 'parent dir built by substitution'],
+]
+
+test('L5-b 0.3.0 round 3: reader arguments must be literal', () => {
+  for (const [cmd, name] of MUST_DENY_LITERAL) {
+    const d = verdict(cmd)
+    assert.equal(d.allow, false, `${name} must DENY (got ${d.category}: ${d.reason})`)
+  }
+})
 
 test('L5-b 0.3.0 B1/B2: benign substitutions stay allowed', () => {
   for (const [cmd, name] of MUST_ALLOW) {
@@ -139,4 +153,19 @@ test('L5-b 0.3.0 B3: non-local host tool calls are denied, allow-list included',
     host: { id: 'build-box' },
   })
   assert.equal(remoteUnknown.kind, 'deny', 'non-local bash must be denied before path logic')
+})
+
+// Round 3 (review-l5b-0.3.0-r2 §2.3): an empty or id-less `host` object is
+// outside the 0.3.x contract; presence alone marks the call non-local.
+test('L5-b 0.3.0 round 3: host presence alone marks a call non-local', async () => {
+  apply(mockCtx() as any, { protectedPaths: [CWD], extraAllowTools: ['remote_tool'] })
+
+  for (const host of [{}, { id: '' }, { cwd: '/srv/ws' }]) {
+    const r = await gate({ name: 'bash', arguments: { command: 'ls' }, host })
+    assert.equal(r.kind, 'deny', `host ${JSON.stringify(host)} must be denied`)
+    assert.match(r.reason, /non-local host/i)
+  }
+
+  const absent = await gate({ name: 'bash', arguments: { command: 'ls' } })
+  assert.equal(absent.kind, 'allow', 'absent host is the local case')
 })

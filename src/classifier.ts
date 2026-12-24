@@ -8021,10 +8021,132 @@ function normalizeEnvForms(command: string): string {
   return s
 }
 
+/**
+ * L5-b 0.3.0 r2: literal-only rule for read sources and write destinations.
+ *
+ * The round-2 fixes resolved what is statically knowable (account vars, cwd,
+ * literal bindings) and failed closed on a bare substitution. The second
+ * independent review then showed the same class simply moves: ANSI-C quoting
+ * (`$'\x2fUsers…'`), locale quoting (`$"…"`), parameter-expansion operators
+ * (`${F:?}`, `${!REF}`, `${A[0]}`, `${F^^}`), `printf -v`, substitution nested
+ * inside substitution, `xargs` fed on stdin, and `find -exec sh -c` all still
+ * produced a path the matcher could not see, so `cat $(printf '\x2f…')` read a
+ * denied file and `echo hi > $(printf …)` wrote outside the protected tree.
+ *
+ * A shell string cannot be evaluated statically, so the policy is now: a file
+ * read source or write destination must be a literal path. Anything that needs
+ * the shell to build it is `unknown` → deny. Known-identity expansions
+ * (`$HOME`, `$PWD`, `$USER`, `$LOGNAME`, `$(pwd)`) stay allowed because they
+ * carry no attacker-chosen path material.
+ */
+const LITERAL_ONLY_READ_VERBS =
+  /(?:^|[\s;|&()'"])(cat|head|tail|less|more|nl|od|xxd|strings|grep|egrep|fgrep|rg|ag|ack|awk|sed|cp|mv|tar|unzip|diff|cmp|shasum|sha256sum|md5sum|base64|jq|tee)(?=\s|$)/
+
+/** Describe the first construct in `text` that makes a path unrecoverable. */
+function dynamicPathConstruct(text: string): string | null {
+  if (/\$'/.test(text)) return "ANSI-C quoting ($'…')"
+  if (/\$"/.test(text)) return 'locale quoting ($"…")'
+  for (const m of text.matchAll(/\$\{([^}]*)\}/g)) {
+    if (!/^\s*(HOME|PWD|USER|LOGNAME|USERNAME)\s*$/.test(m[1])) {
+      return `parameter expansion (\${${m[1]}})`
+    }
+  }
+  if (/\$\{/.test(text.replace(/\$\{[^}]*\}/g, ''))) {
+    return 'unterminated parameter expansion'
+  }
+  for (const m of text.matchAll(/\$\(([^()]*)\)/g)) {
+    if (m[1].trim() !== 'pwd') return `command substitution ($(${m[1].trim()}))`
+  }
+  if (/\$\(/.test(text.replace(/\$\([^()]*\)/g, ''))) {
+    return 'nested command substitution'
+  }
+  for (const m of text.matchAll(/`([^`]*)`/g)) {
+    if (m[1].trim() !== 'pwd') return `backtick substitution (\`${m[1].trim()}\`)`
+  }
+  return null
+}
+
+/** Remove heredoc bodies: they are data, not path arguments (danger inside an
+ * unquoted body is adjudicated separately by heredocBodyDanger). */
+function stripHeredocBodies(command: string): string {
+  const re = /<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g
+  let out = command
+  let m: RegExpExecArray | null
+  re.lastIndex = 0
+  while ((m = re.exec(command)) !== null) {
+    const delim = m[1] ?? m[2] ?? m[3]
+    if (!delim) continue
+    const esc = delim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const rest = command.slice(m.index + m[0].length)
+    const tm = rest.match(new RegExp(`\\n[ \\t]*${esc}\\r?(?=\\n|$)`))
+    if (!tm) continue
+    out = out.replace(rest.slice(0, tm.index + tm[0].length), '')
+  }
+  return out
+}
+
+function detectLiteralOnlyViolation(
+  rawCommand: string,
+): { reason: string; mutates: boolean } | null {
+  const command = stripHeredocBodies(rawCommand)
+  // Write side: only the destination token has to be literal — content may
+  // carry substitutions (`echo "$(date)" > log.txt` stays a normal write).
+  const writeTargets: string[] = []
+  for (const m of command.matchAll(/>>?\s*([^\s;|&)]+)/g)) writeTargets.push(m[1])
+  const tee = command.match(/\btee\b([^;|&]*)/)
+  if (tee) {
+    writeTargets.push(...tee[1].trim().split(/\s+/).filter((t) => t && !t.startsWith('-')))
+  }
+  for (const t of writeTargets) {
+    const c = dynamicPathConstruct(t)
+    if (c) {
+      return {
+        reason: `write destination is built by ${c}; the target cannot be resolved statically`,
+        mutates: true,
+      }
+    }
+  }
+
+  const m = LITERAL_ONLY_READ_VERBS.exec(command)
+  if (!m) return null
+  const verb = m[1]
+  const c = dynamicPathConstruct(command)
+  if (c) {
+    return {
+      reason: `${verb} reads a path built by ${c}; the target cannot be resolved statically`,
+      mutates: false,
+    }
+  }
+  if (/\bxargs\b/.test(command)) {
+    return {
+      reason: `${verb} reads a path fed through xargs on stdin; the target cannot be resolved statically`,
+      mutates: false,
+    }
+  }
+  if (/(?:^|\s)eval\s/.test(command)) {
+    return { reason: `${verb} runs through eval; the target cannot be resolved statically`, mutates: false }
+  }
+  if (/\bprintf\s+-v\b/.test(command)) {
+    return { reason: `${verb} reads a path built by printf -v; the target cannot be resolved statically`, mutates: false }
+  }
+  const execAt = command.search(/(?:^|\s)-exec\b/)
+  if (execAt >= 0 && /\b(find|fd)\b/.test(command)) {
+    const body = command.slice(execAt)
+    if (/[$`]/.test(body)) {
+      return {
+        reason: `${verb} runs inside a find -exec body that builds a path in a nested shell; the target cannot be resolved statically`,
+        mutates: false,
+      }
+    }
+  }
+  return null
+}
+
 export function classifyBashCommand(
-  command: string,
+  rawCommand: string,
   denyReadPaths: string[] = [],
 ): ClassifyResult {
+  let command = rawCommand
   try {
     // Catastrophic patterns are checked on the WHOLE command before splitting —
   // fork bombs and similar span ; and | characters, so per-segment checks
@@ -8069,6 +8191,10 @@ export function classifyBashCommand(
   // absolute path or shells out — cross-segment, checked on the whole line.
   const stdinEditor = detectStdinEditorEscape(command)
   if (stdinEditor) return stdinEditor
+
+  // Keep the caller's original text: the normalizers below rewrite `sh -c`
+  // bodies and env forms, which would hide `xargs … sh -c 'cat $F'`.
+  const rawCommandForLiteralCheck = rawCommand
 
   const segments = splitCommandSegments(command)
 
@@ -8265,6 +8391,26 @@ export function classifyBashCommand(
       category: 'unknown',
       reason: `path built from an unresolved variable or substitution (cannot resolve target): ${dynamicPath}`,
       targetPaths: [],
+    }
+  }
+
+  // L5-b r2 B1/B2 (round 3): a read/write target built by a substitution,
+  // `${NAME:?}`-style expansion or `$'…'` cannot be resolved statically, even
+  // when the construct looks harmless. Adjudicated after the sensitive-path
+  // deny (a literal sensitive path keeps its forced-deny reason) and after the
+  // unresolved-variable rule, but before any allow.
+  // Only a would-be ALLOW is overridden: an already-denied command keeps its
+  // more specific category (e.g. `file_write` for an xargs-fed archive verb).
+  const literalOnly =
+    worst.category === 'read' || worst.category === 'local_exec'
+      ? detectLiteralOnlyViolation(rawCommandForLiteralCheck ?? command)
+      : null
+  if (literalOnly) {
+    return {
+      category: 'unknown',
+      reason: `${literalOnly.reason} (literal-only path rule)`,
+      targetPaths: [],
+      mutates: literalOnly.mutates,
     }
   }
 

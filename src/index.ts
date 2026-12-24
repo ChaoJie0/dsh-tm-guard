@@ -959,19 +959,23 @@ export function apply(ctx: Context, rawConfig?: Partial<TmGuardConfig>) {
       // nothing about where they land, so fail closed before any path logic —
       // including the explicit allow list, which cannot vouch for a remote host.
       const execHost = (exec as { host?: { id?: string; cwd?: string } }).host
-      if (execHost && execHost.id) {
+      // Presence is enough: 0.3.x sets `host` only for a non-local execution
+      // host (`undefined` = local). An object without `id` is outside the
+      // contract, so treat it as non-local rather than as local (L5-b r2 2.3).
+      if (execHost !== undefined) {
+        const hostLabel = execHost.id || '(unnamed host)'
         audit.record({
           tool: toolName,
           category: 'non-local-host',
           decision: 'deny',
-          reason: `Tool call targets non-local host ${execHost.id}`,
+          reason: `Tool call targets non-local host ${hostLabel}`,
           targetPaths: [],
           args,
         })
         return {
           kind: 'deny',
           reason:
-            `TM-Guard: tool "${toolName}" targets non-local host "${execHost.id}" — ` +
+            `TM-Guard: tool "${toolName}" targets non-local host "${hostLabel}" — ` +
             'path protection, snapshots and rollback are local-only, so this call cannot be verified or undone.',
         }
       }
