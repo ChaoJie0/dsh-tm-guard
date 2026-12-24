@@ -25,6 +25,18 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **Nested `source`, `trap` bodies, interpreter `-c`/`-e` relative paths, `awk getline`, symlinked plain names (L5-b r10).**
+  The ninth review round read the same 12-byte fixture through five carriers the r9 rules did not cover.  `cd` inside a
+  nested or indirect `source` is now followed (depth 8) and a `source` target that is unreadable or not a literal makes
+  the working directory unknown, so later relative paths fail closed.  A `trap` action body is scanned as shell code
+  when its segment ends, and `awk` `getline < "path"` is treated as a read.  A relative literal inside a `-c`/`-e`
+  payload (`python3`, `node`, `ruby`, `perl`) is resolved against the tracked working directory — the same directory
+  `env -C` and `cd` moved — instead of only matching absolute paths.  A plain file name in the working directory is
+  resolved through any symlink (it was skipped for having no `/`, which allowed `cat creds` to read the target of a
+  link).  A descriptor that cannot be `stat`ed (`/dev/fd/N` → `EBADF`) is treated as uncacheable rather than surfacing
+  as an internal error.  Canonical prefixes are memoised by content, not array identity, and read operands are resolved
+  against the command's working directory (perf gate: 1.14 ms/op strict, ceiling 2.5).
+### Security
 - **Here-strings, `env -C`, `$PWD`, `find -exec`, `cd` in `case`/sourced bodies, symlink
   cache (L5-b r9).** The eighth review round read the same 12-byte fixture past the r8
   rules; each carrier is now resolved instead of assumed. `3<<< '…'` on a numbered fd is

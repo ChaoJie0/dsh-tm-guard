@@ -2528,7 +2528,10 @@ function denyHitFor(paths: string[], denyReadPaths: string[]): string | null {
   // symlinked directory is the same directory as its target.
   const prefixes = canonPrefixes(denyReadPaths)
   for (const p of paths) {
-    const abs = canonicalForCompare(normalizeForMatch(toAbsolute(p)))
+    // A relative operand means the directory the command runs in, not this
+    // process's cwd: `cd H && cat creds` reads H/creds, and H/creds may be a
+    // symlink into a deny prefix.
+    const abs = canonicalForCompare(normalizeForMatch(shellToAbsolute(p, ACTIVE_CWD)))
     for (const pref of prefixes) {
       if (abs === pref || abs.startsWith(pref + '/')) return p
     }
@@ -3276,6 +3279,22 @@ function stripUvRunFlags(s: string): string {
           category: 'unknown',
           reason: `awk program file (unverifiable): ${fullCmd.slice(0, 60)}`,
           targetPaths: [],
+        }
+      }
+      // `getline < "file"` / `getline var < "file"` reads a named file, so the
+      // name is a read operand: literal sensitive paths and relative names that
+      // land on one are blocked even though the program itself is opaque.
+      if (/\bgetline\b[^\n]*</.test(rest)) {
+        const hit =
+          scanCodeForSensitivePaths(rest, denyReadPaths)[0] ??
+          quotedPathHit(rest, ACTIVE_CWD, denyReadPaths)
+        if (hit) {
+          return {
+            category: 'read',
+            reason: `awk getline reads a sensitive path: ${hit}`,
+            targetPaths: [hit],
+            forceDeny: true,
+          }
         }
       }
       // Program text may be a quoted block containing spaces; test the whole
@@ -8263,6 +8282,27 @@ function shellToAbsolute(text: string, cwd: string): string {
   return normalizeForMatch(collapseDotDot(base))
 }
 
+/**
+ * A quoted literal inside code (interpreter `-c`, an awk program, a trap body)
+ * is a *file operand* when it resolves into a deny prefix. The path is resolved
+ * against the working directory the code will actually run in, so `env -C DIR
+ * python3 -c "open('.npmrc')"` is judged against DIR. Globs, expansions and
+ * whitespace-bearing strings are patterns or prose, not operands, and are left
+ * to the ordinary scanner.
+ */
+function quotedPathHit(code: string, base: string, denyReadPaths: string[]): string | null {
+  if (denyReadPaths.length === 0) return null
+  const prefixes = canonPrefixes(denyReadPaths)
+  if (prefixes.length === 0) return null
+  for (const m of code.matchAll(/['"]([^'"\n]{1,240})['"]/g)) {
+    const lit = m[1]
+    if (!lit || /[\s*?\[\]{}<>|$`\\]/.test(lit)) continue
+    const canon = canonicalForCompare(shellToAbsolute(lit, base))
+    if (prefixes.some((pref) => canon === pref || canon.startsWith(pref + '/'))) return lit
+  }
+  return null
+}
+
 /** `/private/tmp` (macOS realpath) and `/tmp` must compare equal. */
 const PRIVATE_PREFIX = /^\/private(?=\/)/
 
@@ -8278,7 +8318,14 @@ let CANON_PER_CALL: Map<string, string> | null = null
  * directory is a sound freshness token for the names under it.
  */
 function dirSignature(dir: string): string | null {
-  const st = statSync(dir, { throwIfNoEntry: false })
+  // `/dev/fd/N` answers EBADF outside the owning process; an unreadable
+  // identity simply means "cannot cache", never an internal error.
+  let st
+  try {
+    st = statSync(dir, { throwIfNoEntry: false })
+  } catch {
+    return null
+  }
   if (st === undefined) return null
   return `${st.dev}:${st.ino}:${st.mtimeMs}`
 }
@@ -8288,7 +8335,12 @@ function deepestExisting(p: string): { cur: string; tail: string[] } {
   const tail: string[] = []
   let cur = p
   for (let guard = 0; guard < 64; guard++) {
-    const st = statSync(cur, { throwIfNoEntry: false })
+    let st
+    try {
+      st = statSync(cur, { throwIfNoEntry: false })
+    } catch {
+      return { cur, tail }   // EBADF and friends: treat as a leaf we cannot stat
+    }
     if (st !== undefined) return { cur, tail }
     const up = dirname(cur)
     if (up === cur) break
@@ -8348,12 +8400,17 @@ function canonicalForCompare(p: string): string {
 }
 
 /** Canonical deny prefixes, memoised per deny list (a config-level array). */
-const CANON_PREFIXES = new WeakMap<string[], string[]>()
+// Keyed by content, not array identity: callers routinely pass a fresh array
+// (config reload, per-call literal), and re-canonicalising every prefix on
+// every command dominated the profile.
+const CANON_PREFIXES = new Map<string, string[]>()
 function canonPrefixes(denyReadPaths: string[]): string[] {
-  const hit = CANON_PREFIXES.get(denyReadPaths)
+  const key = denyReadPaths.join('\u0000')
+  const hit = CANON_PREFIXES.get(key)
   if (hit) return hit
   const out = denyReadPaths.map((p) => canonicalForCompare(normalizeForMatch(expandHome(p))))
-  CANON_PREFIXES.set(denyReadPaths, out)
+  if (CANON_PREFIXES.size > 32) CANON_PREFIXES.clear()
+  CANON_PREFIXES.set(key, out)
   return out
 }
 
@@ -8467,23 +8524,42 @@ function strictScriptBody(body: string, denyReadPaths: string[]): string | null 
 }
 
 /** The working directory a `source`d script leaves behind, or null if unknown. */
-function sourceCdEffect(p: string, cur: string | null): string | null {
+function sourceCdEffect(p: string, cur: string | null, depth = 0): string | null {
+  if (depth > 8) return null
   let body: string
   try {
     body = readFileSync(p, 'utf8')
   } catch {
-    return cur
+    // Nothing to read means nothing can be ruled out: the shell either errors
+    // out (and `&&` stops) or sources something we cannot see.
+    return null
   }
   if (/\b(?:pushd|popd|cd\s+-)\b/.test(body)) return null
   let at = cur
   // A sourced script's `cd` counts wherever it sits: at the head of a command,
-  // but also inside `if`/`case`/`while` bodies in the same script.
+  // but also inside `if`/`case`/`while` bodies in the same script. A script it
+  // sources in turn is followed, because that `cd` lands in this shell too.
   for (const seg of shellSegments(stripHeredocBodies(body))) {
     const toks = shellWords(seg).filter((t) => t.text !== '')
     for (let i = 0; i < toks.length; i++) {
       let ci = i
       if (LOCAL_PREFIX_WORDS.has(toks[ci]?.text.toLowerCase() ?? '')) ci++
-      if (cleanWord(toks[ci]?.text ?? '').toLowerCase() !== 'cd') continue
+      const verb = cleanWord(toks[ci]?.text ?? '').toLowerCase()
+      if (verb === 'source' || verb === '.') {
+        const raw = cleanWord(toks[ci + 1]?.text ?? '')
+        // A path the shell builds at run time has no statically known effect.
+        if (!raw || /\$|[*?[\]{}`]/.test(raw)) return null
+        if (at === null && !raw.startsWith('/') && !raw.startsWith('~')) return null
+        const nested = sourceCdEffect(
+          canonicalForCompare(shellToAbsolute(raw, at ?? '/')),
+          at,
+          depth + 1,
+        )
+        if (nested === null) return null
+        at = nested
+        continue
+      }
+      if (verb !== 'cd') continue
       let j = ci + 1
       while (j < toks.length && toks[j].text.startsWith('-') && toks[j].text !== '-') j++
       const target = cleanWord(toks[j]?.text ?? '')
@@ -8551,6 +8627,10 @@ function detectShellBoundaryViolation(
 
   let cur: string | null = cwdCanon
   const vars = new Map<string, string>()
+  // `trap '…' EXIT` runs its action when the shell exits, i.e. with whatever
+  // working directory the command has reached by then; collected here and
+  // adjudicated after the walk, against the final directory.
+  const trapActions: string[] = []
 
   // A heredoc handed to a *shell* is itself a script: recurse into it.
   const hdRe = /<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g
@@ -8657,6 +8737,11 @@ function detectShellBoundaryViolation(
       }
     }
 
+    if (verb === 'trap') {
+      const action = toks.slice(head + 1).find((t) => !t.text.startsWith('-'))
+      if (action) trapActions.push(cleanWord(action.text))
+    }
+
     // `echo`/`printf` CONTENT names no file, so a path-looking string there is
     // just output. Only the commands it embeds can read something.
     const echoContent =
@@ -8720,7 +8805,7 @@ function detectShellBoundaryViolation(
       let codeTok: string | null = null
       for (let j = 0; j < rest.length; j++) {
         const t = rest[j]
-        if (t.text === '-c' || (name === 'perl' && t.text === '-e')) {
+        if (t.text === '-c' || ((name === 'perl' || name === 'node' || name === 'nodejs' || name === 'ruby') && t.text === '-e')) {
           codeTok = rest[j + 1]?.text ?? ''
           break
         }
@@ -8734,7 +8819,15 @@ function detectShellBoundaryViolation(
       }
       if (codeTok !== null) {
         // `python3 -c` is the disclosed B8 residual; shells and perl -e are code.
-        if (!SHELL_VERBS.has(name) && name !== 'perl') continue
+        if (!SHELL_VERBS.has(name) && name !== 'perl') {
+          // Its literal paths are still operands: a relative one resolves
+          // against the directory this command actually runs in.
+          const hit = quotedPathHit(codeTok, base ?? cwdCanon, denyReadPaths)
+          if (hit !== null) {
+            return { reason: `${name} -c reads a sensitive path: ${hit}`, mutates: false }
+          }
+          continue
+        }
         const probe = codeTok.replace(/\$\d+|\$[#@*?]/g, '{}')
         const why = unverifiablePayload(probe, denyReadPaths)
         if (why) return { reason: `${name} -c ${why}; it cannot be verified statically`, mutates: false }
@@ -8775,7 +8868,14 @@ function detectShellBoundaryViolation(
       if (opTok) {
         const r = scanOne(opTok.text)
         if (r) return r
-        if (sources) cur = sourceCdEffect(canonAbs(opTok.text, cur ?? '/'), cur)
+        if (sources) {
+          // The shell resolves `source $f` at run time; a target that is not a
+          // literal leaves the directory after it unknown, so later relative
+          // paths must fail closed rather than inherit the old one.
+          const t = cleanWord(opTok.text)
+          if (/[$`]|[*?\[\]{}]/.test(t)) cur = null
+          else cur = sourceCdEffect(canonAbs(t, cur ?? '/'), cur)
+        }
         continue
       }
       if (redir) {
@@ -8852,6 +8952,18 @@ function detectShellBoundaryViolation(
         }
       }
     }
+  }
+
+  // 7) `trap '…' EXIT` runs its action when the shell exits, i.e. in whatever
+  //    directory the command has reached by then, so it is adjudicated against
+  //    the final `cur`, not the directory the trap was armed in.
+  for (const action of trapActions) {
+    const why = unverifiablePayload(action, denyReadPaths)
+    if (why) return { reason: `trap action ${why}; it cannot be verified statically`, mutates: false }
+    const nested = detectShellBoundaryViolation(action, denyReadPaths, cur ?? cwdCanon, depth + 1)
+    if (nested) return nested
+    const hit = quotedPathHit(action, cur ?? cwdCanon, denyReadPaths)
+    if (hit !== null) return { reason: `trap action reads a sensitive path: ${hit}`, mutates: false }
   }
   return null
 }
