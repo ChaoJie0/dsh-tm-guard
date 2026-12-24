@@ -65,6 +65,15 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   forms, `$(pwd)`/`$PWD`, and a substitution that only appears in the *content*
   of a write stay allowed. Only a would-be allow is overridden, so an
   already-denied command keeps its more specific category.
+- **A runtime-built write destination now fails closed on its own.** The
+  literal-only rule was gated on the classification being `read`/`local_exec`,
+  but a redirected write classifies `file_write` — and `file_write` inside a
+  protected prefix is *allowed* (it is rollback-able). `echo hi > $(printf
+  '…/etc/x')`, `> $'/etc/x'`, `> "${F:?}"`, `> ${!REF}`, `> ${A[0]}` and
+  `tee $(printf …)` therefore still passed and wrote where the gate could not
+  see. The destination token is now checked before any path extraction; the
+  content of a write is still not inspected (`echo "$(date)" > log.txt` is a
+  normal write).
 - **A `host` object without an `id` is non-local.** `host: {}`, `{ id: '' }`
   and `{ cwd }` were treated as the local case because the check keyed on
   `host.id`; presence alone now marks the call non-local (0.3.x sets `host`
