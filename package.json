@@ -1,6 +1,6 @@
 {
   "name": "dsh-tm-guard",
-  "version": "0.2.10",
+  "version": "0.3.0",
   "description": "Autonomous agent permission gate for DeepSeek Harness (dsh) with automatic git/Time-Machine snapshots. Safe defaults on install (protect cwd, deny network/system, block sensitive reads). Configure protectedPaths/extraAllowTools to tune access for tools you explicitly trust — see README. Audit log keeps everything by default, with optional automatic cleanup of the oldest records.",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -8,7 +8,7 @@
   "license": "MIT",
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.1.0-rc.1 <0.1.0 || >=0.1.0 <0.1.2-0 || >=0.1.2-0 <0.2.0-0 || >=0.2.0-0 <0.3.0-0"
+    "dsh": ">=0.1.0-rc.1 <0.1.0 || >=0.1.0 <0.1.2-0 || >=0.1.2-0 <0.2.0-0 || >=0.2.0-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0"
   },
   "keywords": [
     "deepseek-harness",
@@ -34,6 +34,7 @@
     "prepare": "npm run build",
     "prepublishOnly": "npm run release:check",
     "test": "node --test test-*.mts test-*.mjs",
+    "test:perf": "PERF_STRICT=1 node --test test-perf.mts",
     "test:coverage": "node --test --experimental-test-coverage test-*.mts test-*.mjs",
     "verify:peer": "node scripts/verify-peer-matrix.mjs",
     "verify:build": "node scripts/verify-reproducible-build.mjs",
@@ -44,6 +45,10 @@
     "release:check": "npm run verify:fast",
     "release:gate": "node scripts/release-gate.mjs",
     "release:decision": "node scripts/release-decision.mjs",
+    "eval:sample": "node scripts/eval-sample.mjs",
+    "eval:score": "node scripts/eval-score.mjs",
+    "eval:pair": "node scripts/eval-pair.mjs",
+    "eval:gate": "node scripts/eval-gate.mjs",
     "l4": "bash scripts/l4-isolated-smoke.sh"
   },
   "files": [
@@ -55,7 +60,7 @@
   ],
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.0",
-    "@deepseek-ai/dsh-tools": ">=0.1.0-rc.1 <0.1.0 || >=0.1.0 <0.1.2-0 || >=0.1.2-0 <0.2.0-0 || >=0.2.0-0 <0.3.0-0"
+    "@deepseek-ai/dsh-tools": ">=0.1.0-rc.1 <0.1.0 || >=0.1.0 <0.1.2-0 || >=0.1.2-0 <0.2.0-0 || >=0.2.0-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0"
   },
   "devDependencies": {
     "semver": "^7.8.5",

@@ -4,7 +4,7 @@
 
 ## 分层架构
 
-> 注：L0–L6 以本文件为**唯一事实源**（测试机制分层）。`RELEASE.md`（本地私有）沿用同一套编号，不另立体系：L0–L3 自动门禁、L4 实机 host 冒烟、L5 独立复核（L5-a MainAgent / L5-b dsh）、L6 内容隐私审查（L6-a Git 树 / L6-b 历史 / L6-c 发布物）。`DEV.md` 为日常开发，只引用本编号。
+> 注：L0–L7 以本文件为**唯一事实源**（测试机制分层）。`RELEASE.md`（本地私有）沿用同一套编号，不另立体系：L0–L3 自动门禁、L4 实机 host 冒烟、L5 独立复核（L5-a MainAgent / L5-b dsh）、L6 内容隐私审查（L6-a Git 树 / L6-b 历史 / L6-c 发布物）、L7 产品级评估（定量、带区间；与 L0 函数级测试分离）。`DEV.md` 为日常开发，只引用本编号。
 
 | 层 | 名称 | 命令 | 耗时 | 时机 | 自动化 |
 |---|---|---|---|---|---|
@@ -15,6 +15,7 @@
 | L4 | 隔离 host 进程内活体冒烟（全版本矩阵 + 本版分叉命令经真实 harness 被门控） | 见下方 L4 段 / RELEASE §2 | ~10min | **发布前（手动，强制）** | 本地（需 macOS + TM + dsh host，硬隔离生产） |
 | L5 | 独立复核 | 委派 dsh 会话 | ~3min | **发布前（手动）** | 本地（需 dsh 会话） |
 | L6 | 内容隐私审查（树/发布物自动；已 push 污染应急重写人工） | `npm run verify:hygiene` + `npm run verify:pack` | ~1min | 推送前（自动门；§6 应急手动） | CI + 本地 |
+| L7 | 产品级评估（真实流量标注集 + 区间 + 配对回归） | `npm run eval:score` / `eval:pair` / `eval:gate` | 分钟级 | **换版 / 重大规则改动 / 发布前** | 本地（依赖本地 audit 与标注集，不进 CI） |
 
 > 耗时实测（2026-10-20，本机）：L0 ≈ 18s（TAP duration），L1 ≈ 0.7s，L2 ≈ 0.2s，L3 ≈ 0.25s。L1/L2 因无子进程/增量构建而为亚秒级。
 
@@ -45,7 +46,7 @@ L4/L5 脚本无法自证，绝不自动判定；完成后用显式 flag 计入�
 ## 各层说明
 
 ### L0 单元测试（`npm test`）
-`node --test test-*.mts test-*.mjs`，**37 个测试文件（36 .mts + 1 .mjs）、333 用例**（2026-10-20 实测 333/333/0），纯逻辑 + 真实文件系统，不依赖 dsh/tmutil。覆盖分类器、决策真值表、路径变体、敏感路径、对抗回归、fuzz、扫描脚本与配额、验证器、报告、hook、运行时、git 回滚与恢复、tm 快照、审计/配置故障注入、ignored 恢复门、平台探测、watermark 等。**任何 src/ 改动必须保持此层全绿。**
+`node --test test-*.mts test-*.mjs`，**49 个测试文件（48 .mts + 1 .mjs）、650 用例**（2026-11-18 实测：650 注册用例，功能用例全绿；`test-perf.mts` 的性能断言在并发全量运行时可能因 CPU 争抢超阈——单独运行 5/5 通过，属负载敏感而非代码回归），纯逻辑 + 真实文件系统，不依赖 dsh/tmutil。覆盖分类器、决策真值表、路径变体、敏感路径、对抗回归、fuzz、扫描脚本与配额、验证器、报告、hook、运行时、git 回滚与恢复、tm 快照、审计/配置故障注入、ignored 恢复门、平台探测、watermark 等。**任何 src/ 改动必须保持此层全绿。**
 
 **测试文件地图**（按主题分组；新用例就近加入，新增特性测试建 `test-<特性>.mts`）：
 
@@ -59,7 +60,8 @@ L4/L5 脚本无法自证，绝不自动判定；完成后用显式 flag 计入�
 | tm 快照 | `test-tm-real.mts`、`test-tm-faults.mts`、`test-rollback.mts` |
 | 故障注入 | `test-audit-faults.mts`、`test-config-faults.mts` |
 | 集成/报告/状态 | `test-index.mts`、`test-report.mts`、`test-baseline-report.mts`、`test-status.mts`、`test-verify.mts`、`test-hook.mts`、`test-runtime.mts` |
-| 平台/元数据 | `test-platform-detect.mts`、`test-readme.mts`、`test-watermark.mts`、`test-perf.mts` |
+| 平台/元数据 | `test-platform-detect.mts`、`test-readme.mts`、`test-watermark.mts`、`test-perf.mts`、`test-o1-symlink.mts` |
+| 对抗复核轮次回归（f-round） | `test-fround3-bypass.mts`、`test-fround5-bypass.mts`、`test-fround6-bypass.mts`、`test-fround12-bypass.mts`、`test-fround13-bypass.mts`、`test-fround14-bypass.mts`、`test-fround15-bypass.mts`、`test-fround16-bypass.mts`、`test-fround17-bypass.mts`、`test-fround18-bypass.mts`、`test-fround19-bypass.mts` |
 
 注：`test-rollback.mts` 是需真实 TM 备份的条件自跳过脚本（前置不满足时 `process.exit(0)` 跳过，不注册 node:test 用例、不贡献 `# tests` 计数）。
 
@@ -162,6 +164,34 @@ npm run l4 -- stop --profile tm-live
 - 未 push 本地污染的重写决策、bundle 备份与 `filter-branch`/reflog/gc 清理由人判断执行。
 - 发布相关报告（guide/测试报告/实机报告）留在 `docs/` / `.smoke-out/`（已 gitignore），不进公开仓库。
 
+### L7 产品级评估（`npm run eval:*`）
+
+**定位**：L0 是函数级测试（确定性、毫秒级、每次提交）；L7 是产品级评估（带黄金答案的样本集、统计区间、版本配对）。两者不互相替代：**L0 回答"代码有没有坏"，L7 回答"判定质量是变好还是变坏"**。评估集不是测试用例，不进 `npm test`、不进 CI。
+
+**数据与标注**：
+- 输入来自本地生产 audit（`<workspace>/.tm-guard/audit.jsonl`），按 decision×category 分层抽样，固定 seed 可复现。
+- 命令与目标路径脱敏（家目录 → `~`、token 形态打码）；评估集、标注集与基线存放 `docs/`（已 gitignore），**不进公开仓库、不进发布物**。
+- 黄金答案由人工或独立 agent 标注，标注者与实现分离，不得由分类器自身逻辑代填；`unclear` 单列、不计入分母。
+
+**命令与口径**：
+```bash
+npm run eval:sample -- --audit .tm-guard/audit.jsonl --n 150 --seed <固定值>
+npm run eval:score  -- --set docs/eval-set-audit-<date>-labelled.jsonl
+npm run eval:pair   -- --set <set.jsonl> --lib-a <旧版lib> --lib-b ./lib/classifier.js
+npm run eval:gate   -- --set <labelled.jsonl> --baseline docs/eval-baseline.json
+```
+- 主指标按安全不对称设置：**误放率**（黄金 deny 被放）优先，**误拦率**（黄金 allow 被拒）单列为可用性代价；两者都报 Wilson 95% 区间。
+- 必须同时声明**检测下限**（n=150 时约 8 个百分点）：小于检测下限的变化是噪声，不得表述为"变好/变坏"。
+- 版本比较必须**配对**（同一命令集逐条 diff，`eval:pair`），不得用两次独立的"全绿"代替。
+- 评分器一致性用 Cohen's kappa（`eval-kappa`）；不报 kappa 的一致率不作数。
+
+**何时跑**：
+- 更换分类器版本：`eval:pair` 出逐条 diff，**变松条数必须为 0**，否则阻断。
+- 发布前：`eval:gate`（误放率过高或误拦率较基线上升即 fail；阈值见 RELEASE L7）。
+- 重大规则改动 / 评估集扩充后：重新标注并更新 `docs/eval-baseline.json`。
+
+**局限（必须与结论一起读）**：标注样本量决定检测下限；结果绑定 `(分类器版本, protectedPaths, 平台, dsh 版本)` 元组；单配置结论不可跨配置复用。
+
 ## 用例注册表（历史问题 → 固化用例）
 
 | 历史事件 | 固化位置 |
@@ -187,4 +217,4 @@ npm run l4 -- stop --profile tm-live
 
 ## CI
 
-`.github/workflows/test.yml`：push/PR 自动跑 L0+L1+L2+L3+L6（`npm run verify:fast`，checkout `fetch-depth:0` 供 L6-b 历史扫描）。L4/L5 因需真实 TM 与 dsh 会话，保持本地手动（发布前执行）。
+`.github/workflows/test.yml`：push/PR 自动跑 L0+L1+L2+L3+L6（`npm run verify:fast`，checkout `fetch-depth:0` 供 L6-b 历史扫描）。L4/L5 因需真实 TM 与 dsh 会话，保持本地手动（发布前执行）；**L7 依赖本地生产 audit 与人工标注集（存 `docs/`，gitignored），不进 CI**，换版/发布前本地执行。

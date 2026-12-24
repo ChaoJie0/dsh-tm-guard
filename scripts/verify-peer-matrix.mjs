@@ -40,11 +40,18 @@ const MATRIX = [
   ['0.2.1',      true],  // shipped stable
   ['0.2.9',      true],  // mid 0.2.x
   ['0.2.99',     true],  // upper 0.2.x boundary
+  // 0.3.x line (current host, live-smoked on 0.3.0-rc.5)
+  ['0.3.0-0',    true],  // prerelease boundary of segment 5
+  ['0.3.0-rc.1', true],  // earlier 0.3.0 rc
+  ['0.3.0-rc.5', true],  // dsh 0.3.0-rc.5, verified in an isolated profile
+  ['0.3.0',      true],  // stable 0.3.0
+  ['0.3.9',      true],  // upper 0.3.x boundary
   // must NOT match
-  ['0.3.0-rc.1', false], // next major line even as prerelease
-  ['0.3.0',      false], // next major line
-  ['1.0.0',      false],
-  ['0.0.9',      false],
+  ['0.4.0-0',      false], // next major line, prerelease boundary
+  ['0.4.0-alpha.1', false], // next major line, not verified
+  ['0.4.0',        false], // next major line
+  ['1.0.0',        false],
+  ['0.0.9',        false],
 ]
 
 let failures = 0

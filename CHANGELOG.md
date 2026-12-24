@@ -4,6 +4,50 @@ All notable changes to dsh-tm-guard will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
+Version now tracks the DSH line it is verified against: 0.3.0 is the first
+release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
+
+### Added
+- **DSH 0.3.x support.** `engines.dsh` and the `@deepseek-ai/dsh-tools` peer
+  range now also admit `>=0.3.0-0 <0.4.0-0`; DSH refuses to load a bundle whose
+  declared range the running version does not satisfy, so without this the
+  plugin is skipped on 0.3.x (`skippedBundles`) even though nothing else changed.
+  Verified against dsh `0.3.0-rc.5`: admitted without a `compatibility.json`
+  exemption, boots normally (`[tm-guard] Loaded`, `TM health check passed`), and
+  every contract the gate depends on is unchanged — `ToolExecution.name` and
+  `.arguments`, the `PreToolDecision` kinds `allow`/`deny`/`ask`/`cancel`,
+  `ApprovalRequestEvent.toolName` and `.reason` with the closed `'allowed-once'`
+  outcome, and the `agent/turn-stopping` terminal checkpoint.
+- **Live smoke on 0.3.0-rc.5** (isolated `DSH_HOME`, isolated profile, isolated
+  cwd): read-only `bash` allowed, `curl` denied as `network`, `tm_status` and
+  `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
+
+### Changed
+- **0.3.x approval policy can be stricter than `autoApprove`.** A session whose
+  approval policy is `never` now resolves every ask to `rejected` before any
+  answerer runs, so tm-guard cannot grant it. This fails closed, needs no code
+  change, and only narrows what `autoApprove` can approve.
+
+### Fixed
+- **`$USER` / `$LOGNAME` / `$USERNAME` paths are resolved before the deny-prefix
+  match.** `cat /Users/$USER/.ssh/id_rsa` was classified `read` with no target
+  paths, so the `denyReadPaths` prefix never matched and the file was readable.
+  Account-name variables now expand next to `~`/`$HOME`, and every extracted
+  path is home-expanded before matching (previously only paths starting with
+  `~` or `$HOME` were).
+- **Paths assembled by a command substitution fail closed.** `cat
+  $(echo /Users/someone)/.ssh/id_rsa`, its backtick form, `<(…)`/`>(…)` and a
+  reader whose argument is a bare substitution were allowed because the gate
+  only recognised the case where the *inner* command mentioned a sensitive
+  string. A path position that cannot be resolved statically is now
+  `unknown` (deny), while an explicit sensitive-path hit keeps its own reason.
+- **Tools targeting a non-local host are denied.** dsh 0.3.x adds
+  `ToolExecution.host`; when `host.id` is set the command runs on another
+  machine, where TM protection, snapshots and rollback do not exist. Such calls
+  are now denied ahead of the tool allow/deny lists.
+
 ## [0.2.10] - 2026-10-27
 
 ### Fixed

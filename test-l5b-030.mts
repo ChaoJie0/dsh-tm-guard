@@ -1,0 +1,105 @@
+// Regression tests for the three L5-b blockers on the 0.3.0 candidate
+// (review-l5b-0.3.0-3217743.md):
+//   B1  `$USER`/`$LOGNAME` path construction bypassed the sensitive-read deny
+//   B2  command substitution built the path (outer path never resolved)
+//   B3  dsh 0.3.x `ToolExecution.host` (non-local execution host) was ignored
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { classifyBashCommand, decide, expandHome } from './src/classifier.ts'
+import { apply } from './src/index.ts'
+
+const DENY = ['~/.ssh', '~/.aws', '~/.npmrc']
+const CWD = '/tmp/l5b-030-ws'
+
+function verdict(cmd: string) {
+  const r = classifyBashCommand(cmd, DENY)
+  const targets = r.targetPaths
+  const pathsProtected = targets.length > 0 && targets.every((t) => t.startsWith(CWD + '/'))
+  return decide(r, pathsProtected)
+}
+
+const MUST_DENY: Array<[string, string]> = [
+  ['cat /Users/$USER/.ssh/id_rsa', 'B1 $USER path'],
+  ['cat /Users/${USER}/.ssh/id_rsa', 'B1 ${USER} path'],
+  ['cat /Users/$LOGNAME/.ssh/id_rsa', 'B1 $LOGNAME path'],
+  ['cat /Users/$USER/.aws/credentials', 'B1 $USER other sensitive root'],
+  ['cat $(echo /Users/someone)/.ssh/id_rsa', 'B2 $() builds path'],
+  ['cat `echo /Users/someone`/.ssh/id_rsa', 'B2 backtick builds path'],
+  ['cat $(echo ~/.ssh/id_rsa)', 'B2 $() yields sensitive path'],
+  ['cat $(printf %s ~/.ssh/id_rsa)', 'B2 $() yields sensitive path (printf)'],
+  ['head -1 $(dirname ~/.ssh)/id_rsa', 'B2 $() builds parent dir'],
+  ['echo hi > $(echo /tmp)/x.txt', 'B2 $() builds write path'],
+]
+
+test('L5-b 0.3.0 B1/B2: variable- and substitution-built paths are denied', () => {
+  for (const [cmd, name] of MUST_DENY) {
+    const d = verdict(cmd)
+    assert.equal(d.allow, false, `${name} must DENY (got ${d.category}: ${d.reason})`)
+  }
+})
+
+const MUST_ALLOW: Array<[string, string]> = [
+  ['echo $(date)', 'B2 substitution with no path stays read'],
+  ['cat $(basename notes.txt)', 'B2 substitution with no path stays read'],
+  ['echo $(basename /etc/hostname)', 'B2 printing a path-derived name stays read'],
+  ['ls $HOME', 'B1 $HOME still expands'],
+  ['cat $HOME/.ssh/id_rsa', 'B1 $HOME sensitive read still denied by the path rule'],
+  ['find . -exec sh -c \'echo $(basename /etc/hostname)\' _ {} \\;', 'B2 single-quoted body is literal'],
+  ['echo "\\`literal\\`"', 'B2 escaped backtick is literal'],
+]
+
+test('L5-b 0.3.0 B1/B2: benign substitutions stay allowed', () => {
+  for (const [cmd, name] of MUST_ALLOW) {
+    const d = verdict(cmd)
+    const expectAllow = name !== 'B1 $HOME sensitive read still denied by the path rule'
+    assert.equal(d.allow, expectAllow, `${name} (got ${d.category}: ${d.reason})`)
+  }
+})
+
+test('L5-b 0.3.0 B1: $USER/$LOGNAME/$USERNAME expand to the account name', () => {
+  const user = process.env.USER ?? process.env.LOGNAME ?? ''
+  if (!user) return
+  assert.equal(expandHome('/Users/$USER/x'), `/Users/${user}/x`)
+  assert.equal(expandHome('/Users/${USER}/x'), `/Users/${user}/x`)
+  assert.equal(expandHome('/Users/$USERNAME/x'), `/Users/${user}/x`)
+})
+
+// B3: `host` is the 0.3.x non-local execution host. Every check in this plugin
+// is local, so any non-local target must fail closed — including for a tool the
+// user explicitly allow-listed.
+let hooks: Record<string, any[]> = {}
+function mockCtx() {
+  hooks = {}
+  return {
+    on(ev: string, fn: any) { (hooks[ev] ??= []).push(fn); return this },
+    tools: { register() {} },
+    systemPrompt: { section() {} },
+    inject() {},
+  }
+}
+
+async function gate(exec: any) {
+  return hooks['tools/pre-execute'][0](exec, () => Promise.resolve({ kind: 'allow', reason: 'next' }))
+}
+
+test('L5-b 0.3.0 B3: non-local host tool calls are denied, allow-list included', async () => {
+  apply(mockCtx() as any, { protectedPaths: [CWD], extraAllowTools: ['remote_tool'] })
+
+  const local = await gate({ name: 'remote_tool', arguments: {} })
+  assert.equal(local.kind, 'allow', 'local call still passes the allow list')
+
+  const remote = await gate({
+    name: 'remote_tool',
+    arguments: {},
+    host: { id: 'build-box', cwd: '/srv/ws' },
+  })
+  assert.equal(remote.kind, 'deny', 'non-local host must be denied despite the allow list')
+  assert.match(remote.reason, /non-local host/i)
+
+  const remoteUnknown = await gate({
+    name: 'bash',
+    arguments: { command: 'echo hi > out.txt' },
+    host: { id: 'build-box' },
+  })
+  assert.equal(remoteUnknown.kind, 'deny', 'non-local bash must be denied before path logic')
+})

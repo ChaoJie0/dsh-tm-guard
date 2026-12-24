@@ -1880,7 +1880,117 @@ export function expandHome(p: string): string {
   const home = process.env.HOME ?? ''
   out = out.replace(/\$HOME(?=\/|$)/g, home)
   out = out.replace(/\$\{HOME\}(?=\/|$)/g, home)
+  // L5-b 0.3.0 B1: `cat /Users/$USER/.ssh/id_rsa` was allowed because only
+  // $HOME was expanded while $USER/$LOGNAME resolved to the same account. The
+  // account name is knowable here, so expand it too — the literal form of the
+  // same path is already a forced deny.
+  const user = process.env.USER ?? process.env.LOGNAME ?? ''
+  if (user) {
+    out = out.replace(/\$(?:USER|LOGNAME|USERNAME)(?=\/|$)/g, user)
+    out = out.replace(/\$\{(?:USER|LOGNAME|USERNAME)\}(?=\/|$)/g, user)
+  }
   return out
+}
+
+/**
+ * B1/B2 (L5-b 0.3.0): paths the gate cannot resolve statically.
+ *
+ * Two shapes slipped through as plain reads:
+ *   - `cat /Users/$USER/.ssh/id_rsa`   ($USER was not expanded)
+ *   - `cat $(echo /Users/someone)/.ssh/id_rsa`, `cat `echo ~/.ssh/id_rsa``
+ *     (the substitution result was never stitched back into the outer path)
+ *
+ * Both mean the real read target is unknown at decision time. Unknown paths are
+ * denied by default in this gate, so the same rule applies here: if a path-like
+ * token still carries an unexpanded `$` after the known-variable expansion, or a
+ * command substitution produces/joins path characters, deny.
+ *
+ * Deliberately narrow to keep false denials rare: only tokens that look like
+ * paths (contain `/`, start with `~`) and only substitutions that either contain
+ * path characters themselves or sit next to them. `echo $(date)` and
+ * `cat $(basename x)` stay reads.
+ */
+/** Commands whose whole argument IS a file to read (used by B2 detection). */
+const FILE_READER =
+  /^(?:cat|head|tail|less|more|xxd|od|strings|base64|grep|egrep|fgrep|awk|sed|cut|sort|uniq|diff|wc|file|stat|ls|find|cp|mv|install|tar|zip|chmod|chown)$/
+
+export function findUnresolvedDynamicPath(command: string): string | null {
+  // Single-quoted regions are literal in bash: `sh -c 'echo $(basename /x)'`
+  // contains no substitution to resolve, and `'$USER'` expands nothing.
+  const inSingle = (idx: number): boolean => {
+    let inside = false
+    for (let k = 0; k < idx; k++) {
+      if (command[k] === '\\') { k++; continue }
+      if (command[k] === "'") inside = !inside
+    }
+    return inside
+  }
+
+  // 1) Path-like tokens with a variable the gate cannot resolve.
+  for (const rawTok of command.split(/[\s;|&<>()]+/)) {
+    const tok = rawTok.replace(/^['"]+|['"]+$/g, '')
+    if (!tok) continue
+    if (!tok.includes('/') && !tok.startsWith('~')) continue
+    const expanded = expandHome(tok)
+    if (/\$[A-Za-z_{(]/.test(expanded)) return tok
+  }
+
+  // 2) Command / process substitution that yields a path.
+  for (let i = 0; i < command.length; i++) {
+    if (command[i] === '\\') { i++; continue }
+    const ch = command[i]
+    let body: string | null = null
+    let end = i
+    if (ch === '$' && command[i + 1] === '(') {
+      if (command[i + 2] === '(') continue // arithmetic $((…)), not a command
+      let depth = 0
+      for (let j = i + 1; j < command.length; j++) {
+        if (command[j] === '(') depth++
+        else if (command[j] === ')') {
+          depth--
+          if (depth === 0) { body = command.slice(i + 2, j); end = j; break }
+        }
+      }
+      if (body === null) return command.slice(i, Math.min(i + 40, command.length))
+    } else if (ch === '`') {
+      const close = command.indexOf('`', i + 1)
+      if (close === -1) return command.slice(i, Math.min(i + 40, command.length))
+      body = command.slice(i + 1, close)
+      end = close
+    } else if ((ch === '<' || ch === '>') && command[i + 1] === '(') {
+      let depth = 0
+      for (let j = i + 1; j < command.length; j++) {
+        if (command[j] === '(') depth++
+        else if (command[j] === ')') {
+          depth--
+          if (depth === 0) { body = command.slice(i + 2, j); end = j; break }
+        }
+      }
+      if (body === null) return command.slice(i, Math.min(i + 40, command.length))
+    } else {
+      continue
+    }
+    if (inSingle(i)) continue
+
+    const before = i > 0 ? command[i - 1] : ''
+    const after = end + 1 < command.length ? command[end + 1] : ''
+    const bodyIsPathish = /[~/]/.test(body) || /\$HOME|\$\{HOME\}/.test(body)
+    // (a) the substitution is glued into a path: `$(…)dir`, `x$(…)`, `$(…) /…`
+    const glued = /[~\w.]/.test(before) || /[~/]/.test(after)
+    if (glued) return command.slice(i, Math.min(end + 1, i + 40))
+    // (b) the substitution is a whole argument of a file reader: `cat $(…)`
+    if (bodyIsPathish) {
+      const standalone = (before === '' || /[\s'"(]/.test(before)) &&
+        (after === '' || /[\s'")]/.test(after))
+      if (standalone) {
+        const segStart =
+          Math.max(command.lastIndexOf(';', i), command.lastIndexOf('|', i), command.lastIndexOf('&', i)) + 1
+        const firstWord = (command.slice(segStart, i).trim().split(/\s+/)[0] ?? '').replace(/.*\//, '')
+        if (FILE_READER.test(firstWord)) return command.slice(i, Math.min(end + 1, i + 40))
+      }
+    }
+  }
+  return null
 }
 
 /**
@@ -1929,7 +2039,12 @@ export function hasDotdotAcrossSymlink(
 }
 
 /** Absolute-ize a possibly-relative path for deny-prefix matching. */
-function toAbsolute(path: string, baseDir: string = process.cwd()): string {
+function toAbsolute(rawPath: string, baseDir: string = process.cwd()): string {
+  // L5-b 0.3.0 B1: expand ~, $HOME and the account-name forms on EVERY path,
+  // not only on the ones that start with `~`/`$HOME` — `/Users/$USER/.ssh/...`
+  // starts with `/` and previously reached the prefix match with `$USER` still
+  // literal, so the deny prefix never matched.
+  const path = expandHome(rawPath)
   // B4 check runs FIRST, on every form, before any collapse/expansion can
   // happen: absolute paths, `~`, `$HOME` and plain relative paths all cross
   // the same raw-path guard. `expandHome` is applied first for `~`/`$HOME`
@@ -7859,6 +7974,13 @@ export function classifyBashCommand(
   // B2: normalize ${HOME...} / $H-alias expansions before any path extraction.
   command = normalizeEnvForms(command)
 
+  // L5-b 0.3.0 B1/B2: a path built from a variable the gate cannot resolve
+  // (`/Users/$USER/…`) or from a command substitution (`$(…)`, backticks,
+  // `<(…)`) has an unknown read/write target. Recorded here and adjudicated
+  // AFTER per-segment classification, so an explicit sensitive-path hit keeps
+  // its forced-deny reason instead of being downgraded to "unknown".
+  const dynamicPath = findUnresolvedDynamicPath(command)
+
   // B4: ex/ed/vim silent-mode editing streams whose payload writes an
   // absolute path or shells out — cross-segment, checked on the whole line.
   const stdinEditor = detectStdinEditorEscape(command)
@@ -8049,6 +8171,16 @@ export function classifyBashCommand(
       reason: `Sensitive path access blocked (denyReadPaths): ${deniedPath}`,
       targetPaths: [deniedPath],
       forceDeny: true,
+    }
+  }
+
+  // L5-b 0.3.0 B1/B2: unknown target wins over a generic allow, but loses to
+  // the forced deny above (a literal sensitive path inside the same command).
+  if (dynamicPath) {
+    return {
+      category: 'unknown',
+      reason: `path built from an unresolved variable or substitution (cannot resolve target): ${dynamicPath}`,
+      targetPaths: [],
     }
   }
 

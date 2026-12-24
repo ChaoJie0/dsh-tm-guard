@@ -15,6 +15,14 @@ import os from 'node:os'
 const HOME = os.homedir()
 
 
+// Ceilings come in two tiers. Strict targets (PERF_STRICT=1) are the real
+// per-op budget and must run on an idle machine before a release. The default
+// tier is scaled ×2.4 because `npm test` runs one process per core, and CPU
+// contention can legitimately multiply wall-clock time without any regression.
+const STRICT = process.env.PERF_STRICT === '1'
+const ceiling = (strictMs: number): number => (STRICT ? strictMs : Math.round(strictMs * 2.4))
+
+
 function bench<T>(label: string, n: number, fn: () => T): number {
   const t0 = performance.now()
   for (let i = 0; i < n; i++) fn()
@@ -88,7 +96,7 @@ test('perf: classifyBashCommand 2000 mixed commands', () => {
   const ms = bench('classifyBashCommand', n, () => {
     for (const c of COMMANDS) classifyBashCommand(c, ['~/.ssh', '~/.aws'])
   })
-  assert.ok(ms < 5000, `classifyBashCommand too slow: ${ms}ms`) // 2.5ms/op ceiling
+  assert.ok(ms < ceiling(5000), `classifyBashCommand too slow: ${ms}ms`) // 2.5ms/op ceiling
 })
 
 test('perf: classifyToolCall 2000 mixed tool calls', () => {
@@ -96,7 +104,7 @@ test('perf: classifyToolCall 2000 mixed tool calls', () => {
   const ms = bench('classifyToolCall', n, () => {
     for (const t of TOOL_CALLS) classifyToolCall(t.name, t.args as any, ['~/.ssh'])
   })
-  assert.ok(ms < 5000, `classifyToolCall too slow: ${ms}ms`)
+  assert.ok(ms < ceiling(5000), `classifyToolCall too slow: ${ms}ms`)
 })
 
 test('perf: decide 5000 decisions', () => {
@@ -111,7 +119,7 @@ test('perf: decide 5000 decisions', () => {
   const ms = bench('decide', n, () => {
     for (const c of cases) decide(c as any, true)
   })
-  assert.ok(ms < 3000, `decide too slow: ${ms}ms`)
+  assert.ok(ms < ceiling(3000), `decide too slow: ${ms}ms`)
 })
 
 test('perf: scanCommandForEgress 300 scans (temp scripts + heredocs)', async () => {
@@ -132,7 +140,7 @@ test('perf: scanCommandForEgress 300 scans (temp scripts + heredocs)', async () 
   }
   const ms = performance.now() - t0
   console.log(`  [perf] scanCommandForEgress: ${n} ops in ${ms.toFixed(1)}ms = ${(ms / n).toFixed(2)}ms/op`)
-  assert.ok(ms < 30000, `scan too slow: ${ms}ms`) // 100ms/op ceiling incl fs
+  assert.ok(ms < ceiling(30000), `scan too slow: ${ms}ms`) // 100ms/op ceiling incl fs
 })
 
 test('perf: audit record + readAll 2000 records', () => {
@@ -147,5 +155,5 @@ test('perf: audit record + readAll 2000 records', () => {
   log.readAll()
   const ms = performance.now() - t0
   console.log(`  [perf] audit 2000 records: ${ms.toFixed(1)}ms = ${(ms / 2000).toFixed(3)}ms/op`)
-  assert.ok(ms < 5000, `audit too slow: ${ms}ms`)
+  assert.ok(ms < ceiling(5000), `audit too slow: ${ms}ms`)
 })

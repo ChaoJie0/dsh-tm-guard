@@ -951,6 +951,31 @@ export function apply(ctx: Context, rawConfig?: Partial<TmGuardConfig>) {
       const toolName = exec.name ?? 'unknown'
       const args = ((exec.arguments ?? {}) as Record<string, unknown>)
 
+      // 0.3.x (L5-b 0.3.0 B3): ToolExecution gained `host` — set when the call
+      // runs on a non-local execution host (undefined = local). Every check in
+      // this plugin is local: denyReadPaths are local paths, protectedPaths are
+      // local prefixes, snapshots/rollback are local APFS/TM. A non-local call
+      // therefore cannot be made rollback-able and its relative paths say
+      // nothing about where they land, so fail closed before any path logic —
+      // including the explicit allow list, which cannot vouch for a remote host.
+      const execHost = (exec as { host?: { id?: string; cwd?: string } }).host
+      if (execHost && execHost.id) {
+        audit.record({
+          tool: toolName,
+          category: 'non-local-host',
+          decision: 'deny',
+          reason: `Tool call targets non-local host ${execHost.id}`,
+          targetPaths: [],
+          args,
+        })
+        return {
+          kind: 'deny',
+          reason:
+            `TM-Guard: tool "${toolName}" targets non-local host "${execHost.id}" — ` +
+            'path protection, snapshots and rollback are local-only, so this call cannot be verified or undone.',
+        }
+      }
+
       // Explicit allow/deny lists
       if (config.extraDenyTools.includes(toolName)) {
         audit.record({
