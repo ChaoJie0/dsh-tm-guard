@@ -25,6 +25,22 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **The shell's own path rules, and git read the way git parses (L5-b r19).**  The eighteenth review closed r17's
+  twenty-six items but opened seven groups of its own; r19 answers them. A program is now refused by **identity**, not
+  only by the name that reaches it: a PATH winner that is a symlink into the workspace, a bare name whose file an
+  earlier segment linked into place, and any program file with **more than one link** outside a system directory (the
+  other name may be a workspace file) — the outward `ln` that would create the last case is itself refused. Empty PATH
+  components are the current directory, as in the shell (`PATH=: cat` ran the workspace's `cat`). `cd` is read like the
+  shell — `--`, `-P`, `-L`, an operand, or no operand at all — and `cd -`/`popd` leave the directory **unsettled**, in
+  which case a git segment is refused instead of being discovered from the wrong place. git: `stash` joins the refused
+  sub-commands (it writes the index and a conflicted `stash apply` runs a merge driver); `driver` joins the refused
+  config keys; options are matched like git's parser — GNU long options by unabbreviated prefix, short options as
+  clusters — so `tag --ann`, `tag --sig`, `branch --edit-desc` and `grep -nO<file>` are refused, while `git tag -l` and
+  `git status -s` stay allowed; a same-command write of a git config file is judged by where it lands (`.GIT/config` in
+  any case, a symlink that resolves onto one, `mv …/config .git/`, `~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`).
+  Measured on the maintainer's laptop (quote the host and the 39-command batch, not one number): `node --test`
+  839 pass / 0 fail; `PERF_STRICT=1` 2.23 ms/op, ceiling 2.5; the 45-command everyday list is 20 allow / 25 deny, less
+  `git stash list` (now refused); the twenty-two chains the r18 review executed all deny. The r19 review has not run.
 - **The boundary is the workspace, not the call's directory (L5-b r18).**  The seventeenth review re-ran the r16
   design and returned six root-cause groups, twenty-six blocking items. What r18 changed: `classifyToolCall` and the
   deep re-classification read `cwd`/`workdir`/`dir`, and the shape gate takes the protected root as a separate
@@ -40,10 +56,8 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   config keys (B13/B19); an `include` is **refused instead of followed**, which closes the read oracle where the gate
   read a credential file and git then echoed it back (D2/B24); the config cache is gone, because its key never held
   the included files; a command that writes `.git/config` before a git segment is refused (B23). `tar` refuses an
-  uppercase `C` inside a short cluster, `sort`/`jq` read `-o`/`-f` as cluster letters (C3). Measured on the
-  maintainer's laptop: `node --test` 836 pass / 0 fail, `PERF_STRICT=1` 2.29 ms/op on the same 39-command batch
-  (ceiling 2.5), and the twenty-six r17 attacks now all deny while the 45-command everyday list is unchanged at
-  20 allow / 25 deny. The r18 review has not been run yet; nothing here is a closed surface.
+  uppercase `C` inside a short cluster, `sort`/`jq` read `-o`/`-f` as cluster letters (C3). The r18 review found 7 further root-cause groups, so nothing in that entry is a closed surface; the numbers it
+  quoted are the maintainer's host only, and the reviewer measured different ones on theirs.
 - **Program identity, git hooks, hard links (L5-b r14.1/r14.2).**  The r14 review executed twelve short chains inside
   the allow-list, all of a kind the name does not settle. Now: a program is identified by **where it resolves** — a
   PATH winner that lives inside the directory being watched refuses the segment (a workspace-written `ls` proves

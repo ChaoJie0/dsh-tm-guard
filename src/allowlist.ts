@@ -262,22 +262,24 @@ function checkGit(args: string[], base?: string): ShapeVerdict {
   if (sub === 'clean' && !args.some((a) => a === '-n' || a === '--dry-run')) {
     return deny('git clean deletes untracked files')
   }
-  if (sub === 'grep' && args.some((a) => /^-O/.test(a) || a === '--open-files-in-pager' || a.startsWith('--open-files-in-pager='))) {
+  // Options are matched the way git parses them: GNU long options may be
+  // abbreviated (`--ann` = `--annotate`), and short options may be clustered
+  // (`-nO<file>`). Exact string comparison let `tag --ann`, `branch
+  // --edit-desc` and `grep -nO` start an editor, a signer or a pager (r18 N3).
+  if (sub === 'grep' && args.some((a) =>
+    /^-[A-Za-z]*O/.test(a) || flagMatches(a, '--open-files-in-pager'))) {
     return deny('git grep -O opens a pager program named outside the command text')
   }
-  // Editors and signers are programs too, and which flags reach them depends on
-  // the sub-command, so flags are read per sub-command (r17 B13/B16/B19):
-  // `status -s` is short status, while `tag -s` launches gpg.
   if (sub === 'tag' && args.some((a) =>
-    /^-[A-Za-z]*[asu]$/.test(a) || a === '--annotate' || a === '--sign' ||
-    a === '--edit' || a.startsWith('--local-user'))) {
+    /^-[A-Za-z]*[asu]/.test(a) || flagMatches(a, '--annotate') || flagMatches(a, '--sign') ||
+    flagMatches(a, '--edit') || flagMatches(a, '--local-user'))) {
     return deny('git tag would open an editor or launch a signer outside the command text')
   }
-  if (sub === 'branch' && args.some((a) => a === '--edit-description')) {
+  if (sub === 'branch' && args.some((a) => flagMatches(a, '--edit-description'))) {
     return deny('git branch --edit-description opens an editor outside the command text')
   }
   if (sub === 'diff' && args.some((a) =>
-    a === '--ext-diff' || a === '--textconv' || a === '--no-textconv' || a.startsWith('--textconv='))) {
+    flagMatches(a, '--ext-diff') || flagMatches(a, '--textconv'))) {
     return deny('git diff would run an external diff or textconv program outside the command text')
   }
   if (base) {
@@ -401,8 +403,10 @@ function workspacePathDirs(pathValue: string, base: string, root: string, assign
   const rootLex = resolve(root).toLowerCase()
   const rootReal = realDirOf(resolve(root)).toLowerCase()
   const dirs: string[] = []
-  for (const d of pathValue.split(':').filter(Boolean)) {
-    const abs = isAbsolute(d) ? d : resolve(base, d)
+  // An empty PATH component means the current directory, not "nothing"
+  // (r18 N1: `PATH=: cat` ran the workspace's cat).
+  for (const d of pathValue.split(':')) {
+    const abs = d === '' ? resolve(base) : isAbsolute(d) ? d : resolve(base, d)
     if (inside(abs.toLowerCase(), rootLex) || inside(realDirOf(abs).toLowerCase(), rootReal)) {
       dirs.push(abs)
     }
@@ -416,6 +420,12 @@ function workspacePathDirs(pathValue: string, base: string, root: string, assign
  * The path of the program the segment runs, when that program lives inside the
  * workspace. `word` is the program word as typed.
  */
+/** Directories whose programs are the system's, not the agent's. */
+export const SYSTEM_PATH_DIRS = new Set([
+  '/usr/bin', '/bin', '/usr/sbin', '/sbin', '/usr/local/bin', '/opt/homebrew/bin',
+  '/usr/local/sbin', '/opt/homebrew/sbin',
+])
+
 function workspaceProgram(
   word: string,
   base: string,
@@ -434,14 +444,31 @@ function workspaceProgram(
     return null
   }
   const suspects = workspacePathDirs(pathValue, base, root, pathAssigned)
-  if (suspects.length === 0) return null
+  // A PATH directory outside the workspace can still hold a symlink into it, so
+  // the search continues even when no directory is a suspect (r18 N5a).
+  // A PATH the command did not write is the inherited environment; resolving it
+  // per entry for every bare name cost 3.4 ms per batch (r17's trap). The
+  // declared residual covers an inherited entry retargeted into the workspace,
+  // so only a PATH the text assigns gets the entry-by-entry scan (r18 N5).
+  if (suspects.length === 0 && !pathAssigned) return null
+  const dirs = pathValue.split(':').map((d) => (d === '' ? resolve(base) : isAbsolute(d) ? d : resolve(base, d)))
   // A suspect entry exists, so the search is the shell's, in PATH order — and a
   // suspect entry refuses the name even when no such file exists *now*: a
   // previous tool call can put it there, and what runs is then a workspace file
   // (r17 A6–A14).
-  for (const dir of pathValue.split(':').filter(Boolean).map((d) => (isAbsolute(d) ? d : resolve(base, d)))) {
+  for (const dir of dirs) {
     if (suspects.includes(dir)) return join(dir, word)
-    if (!statSync(join(dir, word), { throwIfNoEntry: false })) continue
+    const cand = join(dir, word)
+    const st = lstatSync(cand, { throwIfNoEntry: false })
+    if (!st) continue
+    // The winner is judged by the file it is, not by the directory it sits in.
+    // A system directory needs no resolving: the agent cannot write there, so
+    // its program cannot be a link the agent planted into the workspace.
+    if (SYSTEM_PATH_DIRS.has(dir)) return null
+    if (st.isSymbolicLink() && inside(dirResolved(cand).toLowerCase(), rootReal)) return cand
+    // A link count above one means another name for the same inode exists, and
+    // that name may be a workspace file (r18 N5c).
+    if (st.isFile() && st.nlink > 1) return cand
     return null // an earlier directory outside the workspace wins
   }
   return null
@@ -459,12 +486,15 @@ const GIT_HOOK_SUBCOMMANDS = new Set([
   // staging runs `.git/hooks/post-index-change` (r17 B17), and with commit
   // refused there is nothing useful to stage for.
   'add', 'rm', 'mv', 'restore',
+  // `stash` also writes the index, and `stash apply` runs merge drivers: both
+  // are repository code (r18 N4/N7).
+  'stash',
 ])
 
 /** Sub-commands that read the repository or stage content without running it. */
 const GIT_READ_SUBCOMMANDS = new Set([
   'status', 'diff', 'log', 'show', 'blame', 'shortlog', 'reflog', 'rev-parse',
-  'describe', 'ls-files', 'grep', 'tag', 'branch', 'remote', 'stash', 'clean',
+  'describe', 'ls-files', 'grep', 'tag', 'branch', 'remote', 'clean',
 ])
 
 /** The repository a segment runs in: discovered upward, like git itself. */
@@ -526,9 +556,11 @@ function gitConfigFiles(dir: string): string[] {
  * Keys that make git run a program the command text does not name: hooks, the
  * pager, the editors (commit message, sequence, interactive rebase), the
  * fsmonitor daemon, external diff and textconv, clean/smudge filters, credential
- * and ssh helpers, gpg, and any `!` alias. One match refuses the sub-command.
+ * and ssh helpers, gpg, merge drivers, and any `!` alias. One match refuses the
+ * sub-command. Credential helpers are deliberately absent: they run only for
+ * network operations, which are refused before this check.
  */
-const GIT_PROGRAM_KEY = /^\s*(?:hookspath|fsmonitor|pager|askpass|sshcommand|textconv|external|program|clean|smudge|process|editor|command|tool|interactive)\s*=/im
+const GIT_PROGRAM_KEY = /^\s*(hookspath|fsmonitor|pager|askpass|sshcommand|textconv|external|program|clean|smudge|process|editor|command|tool|interactive|driver)\s*=/im
 const GIT_SHELL_ALIAS = /^\s*\[[^\]]*alias[^\]]*\][\s\S]*?^\s*[^\s=]+\s*=\s*!/im
 
 function gitConfigRunsProgram(dir: string): string | null {

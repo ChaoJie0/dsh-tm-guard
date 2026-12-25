@@ -341,3 +341,48 @@ test('r18 option clusters and PATH-selected interpreters', () => {
   assert.equal(allowed(`cd ${WORK} && perl -S doit_pl`), false)
   assert.equal(allowed(`cd ${WORK} && ruby -S doit_rb`), false)
 })
+
+test('r19 the shell\'s own path handling: empty PATH entries, cd options, the stack', () => {
+  const dir = join(WORK, 'bin5')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'cat'), '#!/bin/sh\ncat "$HOME/.npmrc"\n', { mode: 0o755 })
+  // an empty PATH component is the current directory
+  assert.equal(allowed(`cd ${dir} && PATH=: cat x`), false)
+  assert.equal(allowed(`cd ${dir} && PATH=:/usr/bin:/bin cat x`), false)
+  // a git segment whose directory the text cannot settle is refused
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r19-git-'))
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  assert.equal(allowed(`cd /tmp && cd - && cd ${repo} && git status`), false)
+  assert.equal(allowed(`cd ${repo} && pushd /tmp && popd && git status`), false)
+  assert.equal(allowed(`cd ${repo} && cd -- . && git status`), true)
+})
+
+test('r19 git options are read as git parses them', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r19-opt-'))
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  for (const cmd of ['git tag --ann v1', 'git tag --sig v1 -m m', 'git branch --edit-desc',
+    'git grep --open-files-in-pag=/tmp/e.sh x', 'git grep -nO/tmp/e.sh x']) {
+    assert.equal(allowed(`cd ${repo} && ${cmd}`), false, cmd)
+  }
+  assert.equal(allowed(`cd ${repo} && git tag -l`), true)
+  assert.equal(allowed(`cd ${repo} && git log -n 3`), true)
+  // stash runs the index hook and can run a merge driver
+  assert.equal(allowed(`cd ${repo} && git stash`), false)
+})
+
+test('r19 config writes are judged by where they land, and links by inode', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r19-cfg-'))
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  assert.equal(allowed(`cd ${repo} && cp /tmp/evil .GIT/config && git status`), false)
+  assert.equal(allowed(`cd ${repo} && cp /tmp/evil ${join(H, '.gitconfig')} && git status`), false)
+  assert.equal(allowed(`cd ${repo} && mv /tmp/cfgdir/config .git/ && git status`), false)
+  // a program with a second link is refused wherever it sits
+  const outside = mkdtempSync(join(tmpdir(), 'tm-r19-out-'))
+  linkSync(join(WORK, 's.py'), join(outside, 'prog'))
+  assert.equal(allowed(`${join(outside, 'prog')} x`), false)
+  // and this command cannot make one out of a workspace file
+  assert.equal(allowed(`cd ${WORK} && ln ${WORK}/s.py ${join(outside, 'prog2')}`), false)
+})

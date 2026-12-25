@@ -15,7 +15,7 @@
  */
 
 import { basename, dirname, join, resolve } from 'node:path'
-import { checkAssignments, checkShape, createdByRedirect, createdNames, pathAssignment } from './allowlist.ts'
+import { SYSTEM_PATH_DIRS, checkAssignments, checkShape, createdByRedirect, createdNames, pathAssignment } from './allowlist.ts'
 import { closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
 
 export type OpCategory =
@@ -9790,6 +9790,28 @@ function makefileRefusal(deny: string[], file: string | null, dir = ACTIVE_CWD):
 const SHAPE_PREFIX_WORDS = new Set(['command', 'builtin', 'exec', 'nohup', 'time', 'stdbuf', 'nice'])
 
 /** Adjudicate every segment against the allow-list; return null when all pass. */
+/**
+ * A path that is one of git's configuration files, however it is spelled: the
+ * repository's `.git/config` (APFS is case-insensitive, so `.GIT` is the same
+ * directory), `config.worktree`, the user's `~/.gitconfig`, and the XDG one.
+ * A leaf name reached through a symlink is judged by where it really lands
+ * (r18 N6).
+ */
+function isGitConfigPath(p: string): boolean {
+  const check = (q: string): boolean => {
+    const low = q.toLowerCase().replace(/\/+$/, '')
+    return /\/\.git\/(?:config|config\.worktree)$/.test(low) ||
+      /\/\.gitconfig$/.test(low) ||
+      /\/git\/config$/.test(low)
+  }
+  if (check(p)) return true
+  try {
+    return check(realpathSync(p))
+  } catch {
+    return false
+  }
+}
+
 function checkShapeGate(rawCommand: string, baseDir: string, root: string): ClassifyResult | null {
   // The directory a segment runs in decides which `git` hooks are consulted and
   // which PATH entries shadow a program name, so `cd` is followed here too.
@@ -9823,6 +9845,10 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // a shell; carrying it per segment let `PATH=bin && cat` pick up a workspace
   // program (r17 A6).
   let carriedPath: string | undefined
+  // A `cd` whose result the text cannot settle (`cd -`, `popd`, `$VAR`) makes
+  // the next segment's directory unknown; git discovery depends on it, so a git
+  // segment in that state is refused rather than guessed (r18 N2).
+  let baseKnown = true
   for (const seg of shellSegments(rawCommand)) {
     if (/<<-?\s*['"]?[A-Za-z_]/.test(seg)) {
       return refuse('a here-document feeds a program whose body is outside the command text')
@@ -9892,8 +9918,11 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     if (segmentPath !== null) carriedPath = segmentPath
     // A config write in this same command decides what git reads next: the text
     // names both halves, so the git segment is refused (r17 B23).
-    if (verb === 'git' && [...createdAny].some((p) => /\/\.git\/(?:config|config\.worktree)$/.test(p))) {
-      return refuse('this command writes the repository configuration git would read next')
+    if (verb === 'git' && !baseKnown) {
+      return refuse('the directory this git command runs in is not settled by the text, so the repository it would read cannot be checked')
+    }
+    if (verb === 'git' && [...createdAny].some(isGitConfigPath)) {
+      return refuse('this command writes a git configuration file, and git would read it next')
     }
     // A program this same command wrote or linked into place: the text names
     // both halves, so the run half is refused (r17 A10).
@@ -9901,8 +9930,35 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     if (wordKey && (createdLink.has(wordKey) || createdExec.has(wordKey))) {
       return refuse('this command creates the program it then runs')
     }
+    // A program with more than one link shares its inode with a file somewhere
+    // else, and the other name may be inside the workspace: an outward hard link
+    // made by an earlier call is caught here by identity, not by name (r18 N5c).
+    if (wordKey && word.includes('/')) {
+      const st = statSync(wordKey, { throwIfNoEntry: false })
+      const dir = wordKey.slice(0, wordKey.lastIndexOf('/')) || '/'
+      if (st && st.isFile() && st.nlink > 1 && !SYSTEM_PATH_DIRS.has(dir)) {
+        return refuse(`${word} has more than one link, so the program that runs may be a workspace file under another name`)
+      }
+    }
+    // A bare name runs whatever the earlier segment linked into PATH: match the
+    // created file by its name, not by the path the text happens to spell out
+    // (r18 N5b).
+    if (!word.includes('/') &&
+        [...createdLink, ...createdExec].some((p) => p.split('/').pop() === word)) {
+      return refuse(`this command creates a file named ${word} and then runs that name`)
+    }
     const verdict = checkShape(verb, rest, base, word, segmentPath ?? carriedPath, root)
-    for (const n of createdNames(verb, rest)) {
+    // `cp x .git/` writes `.git/x`, a file `createdNames` records as the
+    // directory; the basename it will carry decides what git reads (r18 N6c).
+    const createdList = [...createdNames(verb, rest)]
+    if ((verb === 'cp' || verb === 'mv' || verb === 'install') && rest.length >= 2) {
+      const dest = rest[rest.length - 1]
+      const src = rest[rest.length - 2]
+      if (dest.endsWith('/') && !src.endsWith('/')) {
+        createdList.push(`${dest}${src.split('/').pop() ?? ''}`)
+      }
+    }
+    for (const n of createdList) {
       const k = absKey(n, base)
       if (!k) continue
       createdAny.add(k)
@@ -9911,18 +9967,48 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     }
     // Any spelling that grants execute counts, symbolic or octal: `chmod u=rwx`
     // adds `x` just as `chmod +x` does (r17 A12).
+    // A link out of the workspace carries the workspace file's inode with it, so
+    // a later call can run that inode by an outside name (r18 N5c).
+    if ((verb === 'ln' || verb === 'link') && rest.length > 0) {
+      const src = rest.find((a) => !a.startsWith('-'))
+      if (src) {
+        const srcAbs = absKey(src, base)
+        const rootAbs = resolve(root)
+        if (srcAbs === rootAbs || srcAbs.startsWith(`${rootAbs}/`)) {
+          return refuse('this command links a workspace file to a path outside it, so a later call could run it by that name')
+        }
+      }
+    }
     if (verb === 'chmod' && /(?:^|[\s,])(?:[ugoa]*[+=][rwxXst]*x|[ugoa]*\+[rwxX]|[0-7]?[1357][0-7]?[0-7]?)/i.test(rest.join(' '))) {
       for (const n of createdNames(verb, rest)) createdExec.add(absKey(n, base))
     }
-    if (verdict.allow && (verb === 'cd' || verb === 'pushd') && rest.length > 0) {
-      const target = rest[0]
-      if (!target.includes('$') && !/[*?[]/.test(target)) {
-        const abs = target.startsWith('~')
-          ? target.replace(/^~/, process.env.HOME ?? '')
-          : target
-        base = abs.startsWith('/') ? collapseDotDot(abs) : collapseDotDot(base + '/' + abs)
+    if (verdict.allow && (verb === 'cd' || verb === 'pushd' || verb === 'popd' || verb === 'dirs')) {
+      if (verb === 'popd' || verb === 'dirs') {
+        // The stack is not modelled, so where the next segment runs is unknown.
+        baseKnown = false
       } else {
-        base = base   // an unresolvable target keeps the last known directory
+        // Options first: `cd -- dir`, `cd -P dir`, `cd --` and `cd -` are all
+        // legal, and only some of them end at a directory the text names.
+        let target: string | undefined
+        let unknown = false
+        for (const a of rest) {
+          if (a === '--') continue
+          if (a === '-') { unknown = true; break }        // OLDPWD
+          if (/^-[PLen@]+$/.test(a)) continue              // cd's own options
+          if (a.startsWith('-')) { unknown = true; break }  // an option we do not model
+          target = a
+          break
+        }
+        if (unknown || target === undefined || target.includes('$') || /[*?[]/.test(target)) {
+          // `cd` with no operand goes HOME, which is known; anything else we
+          // cannot resolve leaves the next segment's directory unknown.
+          baseKnown = target === undefined && !unknown
+        } else {
+          const abs = target.startsWith('~')
+            ? target.replace(/^~/, process.env.HOME ?? '')
+            : target
+          base = abs.startsWith('/') ? collapseDotDot(abs) : collapseDotDot(base + '/' + abs)
+        }
       }
     }
     if (!verdict.allow) return refuse(verdict.reason ?? 'the command does not match an allowed shape')
