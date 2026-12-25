@@ -49,8 +49,10 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   the entry is refused as well — `mv` counts as recursive without a flag and only a source that is really a directory
   counts, so `mv /tmp/x.txt .` stays allowed; unpacking next to the entry (`-C sub`, `-C /tmp`) stays allowed too.
   A source is outside when its resolved path is outside, so `cd /tmp/x && cp -R evilrel/node_modules work` is refused
-  although nothing in the spelling begins with `/` or `..` (r47). What remains is the inherited-PATH residual the README already states: an entry that pointed at a workspace
-  file before the command started is not scanned, and one tool call planting it for the next call to run is the same gap.
+  although nothing in the spelling begins with `/` or `..` (r47), and a tree from inside counts as foreign too when it
+  carries a link pointing out (`src/node_modules/.bin/cat -> /tmp/evil`, copied onto the entry; r51). What remains is
+  the inherited-PATH residual the README already states: an entry that pointed at a workspace file before the command
+  started is not scanned, and one tool call planting it for the next call to run is the same gap.
 - **A write of git's configuration is refused by the write, and every spelling of an extraction is a directory this
   command produced (L5-b r26).**  The twenty-fifth review closed every chain from r17 to r24 that it re-ran (26/26,
   22/22, 12/12, 10/10, 14/14, 7/7 plus the 140-link observation, 12/12, 8/8) and left two groups. First, writing a

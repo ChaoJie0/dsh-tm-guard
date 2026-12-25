@@ -10822,11 +10822,48 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       const st = statSync(srcOf(a), { throwIfNoEntry: false })
       return st ? st.isDirectory() : false
     })
+    // A tree inside the workspace can still carry an outside program: a link in
+    // it resolves wherever it points, and `cp -R` copies the link as it is, so
+    // `src/node_modules/.bin/cat -> /tmp/evil` copied onto the entry runs EVIL
+    // (r51). The copy is judged by what the tree points at, not by where the
+    // tree sits; a tree too large to walk is refused rather than guessed.
+    const LINK_BUDGET = 4096
+    const escapesByLink = (start: string): boolean => {
+      let budget = LINK_BUDGET
+      const stack = [start]
+      while (stack.length > 0) {
+        const dir = stack.pop() as string
+        let entries: string[]
+        try { entries = readdirSync(dir) } catch { return true }
+        for (const name of entries) {
+          if (--budget < 0) return true
+          const p = join(dir, name)
+          const st = lstatSync(p, { throwIfNoEntry: false })
+          if (!st) continue
+          if (st.isSymbolicLink()) {
+            // The link's own text decides where it points, not whether the
+            // target exists yet: a dangling `cat -> /tmp/evil` is filled in by
+            // whoever owns /tmp, and the copy carries the link (r51).
+            let t: string
+            try { t = realPath(resolve(dirname(p), readlinkSync(p))) } catch { return true }
+            if (!(t === rootHere || t.startsWith(`${rootHere}/`))) return true
+            continue
+          }
+          if (st.isDirectory()) stack.push(p)
+        }
+      }
+      return false
+    }
+    const srcTrees = rest.filter((a) => !a.startsWith('-')).slice(0, -1)
+      .map(srcOf)
+      .filter((a) => statSync(a, { throwIfNoEntry: false })?.isDirectory() ?? false)
     for (const n of createdList) {
       const k = absKey(n, base)
       if (!k) continue
-      if (recursive && fromOutside && srcIsTree && (verb === 'cp' || verb === 'mv' || verb === 'install') && unpacksOverPathEntry(k)) {
-        return refuse(`this command copies a tree from outside into ${k}, and a PATH entry inside the workspace is below it, so the copy may bring a program there`)
+      if (recursive && srcIsTree && (verb === 'cp' || verb === 'mv' || verb === 'install') && unpacksOverPathEntry(k)) {
+        if (fromOutside || srcTrees.some(escapesByLink)) {
+          return refuse(`this command copies a tree into ${k}, and a PATH entry inside the workspace is below it, so the copy may bring a program there`)
+        }
       }
       if (plantsIntoPath(k)) {
         return refuse(`${n} is written into a PATH entry inside the workspace, so a later segment runs it by its bare name`)

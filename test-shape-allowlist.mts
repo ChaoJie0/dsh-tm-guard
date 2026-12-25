@@ -1086,6 +1086,16 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     // Options that run a program of their own are refused, since nothing else in
     // the segment classifies that name.
     assert.equal(allowed(`cd ${root} && tar -I ./evil -xzf /tmp/a.tar -C sub`, root), false, 'a compressor program')
+    // A tree inside the workspace can carry an outside program through a link it
+    // holds: `cp -R` copies the link as it is, so the copy is judged by what the
+    // tree points at (r51).
+    mkdirSync(join(root, 'src', 'node_modules', '.bin'), { recursive: true })
+    symlinkSync('/tmp/evil', join(root, 'src', 'node_modules', '.bin', 'cat'))
+    assert.equal(allowed(`cd ${root} && cp -R src/. . && cat x.txt`, root), false, 'a workspace tree that links outside')
+    assert.equal(allowed(`cd ${root} && cp -R src/. sub`, root), true, 'the same tree into a directory with no entry below it')
+    mkdirSync(join(root, 'plain'), { recursive: true })
+    writeFileSync(join(root, 'plain', 'a.txt'), 'a\n')
+    assert.equal(allowed(`cd ${root} && cp -R plain/. .`, root), true, 'a tree that links nowhere')
     assert.equal(allowed(`cd ${root} && tar --to-command=./evil -xzf /tmp/a.tar`, root), false, 'a command per member')
     // Stripping leading components cannot produce an absolute name, and `unzip
     // -P` is a password, not a mode: both stay allowed (r48).
