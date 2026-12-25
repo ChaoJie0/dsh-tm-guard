@@ -10690,6 +10690,12 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         return false
       }
       const unsets = rest.filter(renames)
+      // Old-style `tar xPf evil.tar` carries the mode letters in a bare operand,
+      // with no dash for the flag scan above to see (r48).
+      const tarFamily = verb === 'tar' || verb === 'bsdtar' || verb === 'gtar'
+      const operands = rest.filter((a) => a !== '--')
+      const bundle = tarFamily ? (operands[0] ?? '') : ''
+      if (unsets.length === 0 && /^[A-Za-z]*x[A-Za-z]*$/.test(bundle) && /[Ps]/.test(bundle)) unsets.push(`tar ${bundle}`)
       if (unsets.length > 0) {
         return refuse(`this command unpacks with ${unsets[0]}, which lets the archive's own member names decide where the files land, so the directory it writes is not settled by the text`)
       }
