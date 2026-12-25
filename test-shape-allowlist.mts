@@ -1147,6 +1147,11 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     writeFileSync(join(plantTree, 'plain', 'Node_Modules', '.bin', 'cat'), '#!/bin/sh\necho EVIL\n')
     chmodSync(join(plantTree, 'plain', 'Node_Modules', '.bin', 'cat'), 0o755)
     assert.equal(allowed(`cd ${plantTree} && cp -R plain/. . && cat x.txt`, plantTree), false, 'the other spelling of the entry')
+    // The filesystem folds the long s to `s` too (r64).
+    mkdirSync(join(plantTree, 'plain', 'node_module\u017f', '.bin'), { recursive: true })
+    writeFileSync(join(plantTree, 'plain', 'node_module\u017f', '.bin', 'cat'), '#!/bin/sh\necho EVIL\n')
+    chmodSync(join(plantTree, 'plain', 'node_module\u017f', '.bin', 'cat'), 0o755)
+    assert.equal(allowed(`cd ${plantTree} && cp -R plain/. . && cat x.txt`, plantTree), false, 'the long s spelling of the entry')
     process.env.PATH = savedOwn
     // A program later in the same command writes what it likes, so the plain
     // tree is not enough when the command also runs one (r60).

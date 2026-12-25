@@ -10525,8 +10525,12 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // normalisation, so `Node_Modules/.bin/cat` and `node_modules/.bin/cat` are
   // the same file on disk while the strings differ: a tree member spelled the
   // other way lands on the entry and runs (r63). Fold before comparing there.
+  // The filesystem folds more than `toLowerCase` does: the long s (`ſ`, U+017F)
+  // is the same letter as `s` there, so `node_moduleſ` is `node_modules` on
+  // disk while the strings differ (r64). NFKC maps those compatibility forms
+  // back, then lowercasing finishes the fold.
   const foldCase = (p: string): string =>
-    process.platform === 'darwin' ? p.normalize('NFC').toLowerCase() : p
+    process.platform === 'darwin' ? p.normalize('NFKC').toLowerCase() : p
   const plantsIntoPath = (k: string): boolean => {
     if (!k) return false
     const dirs = (pathDirs ??= inheritedWorkspacePathDirs(base, root).map(realPath))
