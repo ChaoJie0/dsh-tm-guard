@@ -1097,6 +1097,11 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     // segment links an outside program into `src/`, the next copies `src/` onto
     // the entry (r52).
     assert.equal(allowed(`cd ${root} && ln -s /tmp/evil src/node_modules/.bin/ls && cp -R src/. . && cat x.txt`, root), false, 'a link made by the same command')
+    // A program the same command runs writes what it likes: the script links the
+    // outside program in, so the tree is not the one the gate read (r53).
+    writeFileSync(join(root, 'grow.sh'), 'ln -sf /tmp/evil src/node_modules/.bin/head\n')
+    assert.equal(allowed(`cd ${root} && bash grow.sh && cp -R src/. . && cat x.txt`, root), false, 'a tree a script grew')
+    assert.equal(allowed(`cd ${root} && bash grow.sh && cp -R src/. sub`, root), true, 'the same copy with no entry below it')
     mkdirSync(join(root, 'plain'), { recursive: true })
     writeFileSync(join(root, 'plain', 'a.txt'), 'a\n')
     assert.equal(allowed(`cd ${root} && cp -R plain/. .`, root), true, 'a tree that links nowhere')

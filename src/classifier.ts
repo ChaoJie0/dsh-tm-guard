@@ -10545,6 +10545,12 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // and `cp` also record their destination, and reading that back as "a
   // directory that exists" made the destination of a link look like a parent
   // (r24: `ln -s config .git/alias` was recorded as `.git/alias/config`).
+  // Verbs that run a program of their own, whose writes are not in the text.
+  const RUNS_CODE = new Set([
+    'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'node', 'nodejs', 'deno', 'bun',
+    'python', 'python3', 'python2', 'perl', 'ruby', 'php', 'osascript', 'pwsh',
+  ])
+  let ranProgram = false
   const madeDirs = new Set<string>()
   const createdLink = new Set<string>()
   // Names this command links into place, with their targets, so a later segment
@@ -10623,6 +10629,10 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     const word = words[i]
     const verb = (word.split('/').pop() ?? '').toLowerCase()
     if (!verb) continue
+    // A program this segment runs writes what it likes: a script may link an
+    // outside program into a tree the next segment copies, and nothing in the
+    // command text says so (r53). Recorded, not guessed.
+    if (RUNS_CODE.has(verb)) ranProgram = true
     // `cd -`, `pushd` with no operand, `dirs`, an operand the text cannot
     // resolve: where this segment runs is not in the text, so nothing it writes,
     // links, configures or runs can be judged — not only its git discovery
@@ -10869,7 +10879,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           const r = realPath(c)
           return srcTrees.some((t) => r === t || r.startsWith(`${t}/`))
         })
-        if (fromOutside || grownHere || srcTrees.some(escapesByLink)) {
+        if (fromOutside || grownHere || ranProgram || srcTrees.some(escapesByLink)) {
           return refuse(`this command copies a tree into ${k}, and a PATH entry inside the workspace is below it, so the copy may bring a program there`)
         }
       }
