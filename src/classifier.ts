@@ -10681,24 +10681,35 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       // cannot produce an absolute path. `unzip -P` is a password, not a mode.
       // bsdtar takes any unambiguous prefix of a long option, so `--absolute`,
       // `--absolut` and `--trans` do what the full spelling does (r49).
-      const abbreviation = (a: string, full: string, least: number): boolean => {
+      // bsdtar accepts any unambiguous prefix of a long option — `--ab` is
+      // `--absolute-names` on this very machine — so a prefix counts as the
+      // option it abbreviates, whatever its length (r49, r50).
+      const abbreviation = (a: string, full: string): boolean => {
         if (!a.startsWith('--')) return false
-        const word = a.slice(2)
-        if (word === '') return false
-        return word.length >= least && full.startsWith(word)
+        const word = a.slice(2).split('=')[0]
+        return word !== '' && full.startsWith(word)
       }
       const renames = (a: string): boolean => {
         if (a === '--') return false
         if (verb === 'tar' || verb === 'bsdtar' || verb === 'gtar') {
-          return /^-[A-Za-z]*P/.test(a) || abbreviation(a, 'absolute-names', 3) ||
-            a === '-s' || abbreviation(a, 'transform', 4) ||
-            abbreviation(a, 'xform', 2)
+          return /^-[A-Za-z]*P/.test(a) || a === '-s' ||
+            abbreviation(a, 'absolute-names') || abbreviation(a, 'transform') ||
+            abbreviation(a, 'xform')
         }
-        if (verb === 'cpio') return a === '--absolute-filenames'
+        if (verb === 'cpio') return abbreviation(a, 'absolute-filenames')
         if (/^7z/.test(verb)) return /^-spf/.test(a)
         return false
       }
       const unsets = rest.filter(renames)
+      // Options that run a program the text names: `-I`/`--use-compress-program`,
+      // `--to-command`, `--checkpoint-action=exec=…`. The program is a name of
+      // its own and is classified nowhere else in the segment.
+      const tarRun = (verb === 'tar' || verb === 'bsdtar' || verb === 'gtar') &&
+        rest.some((a) => a !== '--' && (/^-I/.test(a) || a.startsWith('--use-compress-program') ||
+          a.startsWith('--to-command') || a.startsWith('--checkpoint-action')))
+      if (tarRun) {
+        return refuse('this command unpacks through a program named by the archive or by an option, so what runs is not settled by the text')
+      }
       // Old-style `tar xPf evil.tar` carries the mode letters in a bare operand,
       // with no dash for the flag scan above to see (r48).
       const tarFamily = verb === 'tar' || verb === 'bsdtar' || verb === 'gtar'

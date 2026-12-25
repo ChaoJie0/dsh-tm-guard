@@ -1082,6 +1082,11 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     assert.equal(allowed(`cd ${root} && tar --absolute -xzf /tmp/evil-abs.tar -C sub && cat x.txt`, root), false, 'an abbreviated --absolute-names')
     assert.equal(allowed(`cd ${root} && tar --absolut -xzf /tmp/evil-abs.tar -C sub && cat x.txt`, root), false, 'a shorter abbreviation')
     assert.equal(allowed(`cd ${root} && tar --trans=s|a|/tmp/| -xzf /tmp/evil-abs.tar -C sub`, root), false, 'an abbreviated --transform')
+    assert.equal(allowed(`cd ${root} && tar --ab -xzf /tmp/evil-abs.tar -C sub && cat x.txt`, root), false, 'a two-letter abbreviation')
+    // Options that run a program of their own are refused, since nothing else in
+    // the segment classifies that name.
+    assert.equal(allowed(`cd ${root} && tar -I ./evil -xzf /tmp/a.tar -C sub`, root), false, 'a compressor program')
+    assert.equal(allowed(`cd ${root} && tar --to-command=./evil -xzf /tmp/a.tar`, root), false, 'a command per member')
     // Stripping leading components cannot produce an absolute name, and `unzip
     // -P` is a password, not a mode: both stay allowed (r48).
     assert.equal(allowed(`cd ${root} && tar -xzf pkg.tgz -C sub --strip-components=1`, root), true, 'stripping is not absolutising')
