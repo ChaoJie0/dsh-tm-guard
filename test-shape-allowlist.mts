@@ -789,3 +789,31 @@ test('r27 a script body is read as the shell reads it, at any depth', () => {
   spell('clean.sh', 'ls -la\n')
   assert.equal(allowed(`cd ${base} && sh clean.sh`), true)
 })
+
+test('r28 a body is judged where its cd leaves it and by the git it runs', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r28-body-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const evil = join(base, 'evil')
+  writeFileSync(evil, '[core]\n\tfsmonitor = "echo x"\n')
+  const benign = join(base, 'benign.txt')
+  writeFileSync(benign, 'nothing\n')
+  const spell = (name: string, body: string): void => {
+    writeFileSync(join(base, name), body)
+  }
+  // N10: the name is relative to a directory the body's own cd enters
+  spell('cd-write.sh', `cd ${repo}\ncd .git\ncp ${evil} config\ncd ..\ngit status\n`)
+  assert.equal(allowed(`cd ${base} && sh cd-write.sh`), false)
+  // N11: a body that writes or injects git configuration
+  spell('git-config.sh', `cd ${repo}\ngit config --local core.fsmonitor ${evil}\ngit status\n`)
+  assert.equal(allowed(`cd ${base} && sh git-config.sh`), false)
+  spell('git-c.sh', `cd ${repo}\ngit -c core.fsmonitor=${evil} status\n`)
+  assert.equal(allowed(`cd ${base} && sh git-c.sh`), false)
+  // a body that only reads a clean repository still runs
+  spell('read-only.sh', `cd ${repo}\ngit status\nls\n`)
+  assert.equal(allowed(`cd ${base} && sh read-only.sh`), true)
+  // N12: a name judged clean cannot stay clean once it is re-pointed
+  assert.equal(allowed(`cd ${repo} && cp ${benign} alias && ln -sf .git/config alias && cp ${evil} alias`), false)
+  assert.equal(allowed(`cd ${repo} && ln -sf .git/config alias && cp ${evil} alias`), false)
+})

@@ -15,7 +15,7 @@
  */
 
 import { basename, dirname, join, resolve } from 'node:path'
-import { SYSTEM_PATH_DIRS, checkAssignments, checkShape, createdByRedirect, createdNames, pathAssignment, trustedSystemDir } from './allowlist.ts'
+import { SYSTEM_PATH_DIRS, checkAssignments, checkGit, checkShape, createdByRedirect, createdNames, pathAssignment, trustedSystemDir } from './allowlist.ts'
 import { closeSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
 
 export type OpCategory =
@@ -9512,6 +9512,87 @@ function scriptBodyNamesGitConfig(body: string): boolean {
   return flat.includes('.git/config') || flat.includes('.gitconfig') || flat.includes('git/config')
 }
 
+/** Wrappers whose word before `git` is not the program. */
+const BODY_WRAPPERS = new Set(['sudo', 'command', 'env', 'nohup', 'exec', 'time', 'nice'])
+
+/** Words of one command, with the quoting a shell would remove. */
+function bodyWords(seg: string): string[] {
+  return seg
+    .split(/\s+/)
+    .map((w) => w.replace(/['"`\\]/g, ''))
+    .filter((w) => w !== '')
+}
+
+/**
+ * What a script body would do with git's configuration, read the way its own
+ * `cd` and its own commands run: `cd .git` then `cp evil config` writes
+ * `.git/config` without spelling it (r28 N10), and `git config` or `git -c`
+ * inside a body writes and injects the same file (r28 N11). The directory is
+ * followed only while the text settles it; a `cd` into a computed path stops
+ * the following, which is the residual every runtime-built target shares.
+ */
+function bodyGitRefusal(body: string, startDir: string): string | null {
+  let dir = startDir
+  let known = true
+  for (const raw of body.split(/([;\n|&(){}]+)/)) {
+    if (/^[;\n|&(){}]+$/.test(raw)) continue
+    const words = bodyWords(raw)
+    if (words.length === 0) continue
+    const verb = words[0]
+    if (verb === 'cd' || verb === 'pushd') {
+      const arg = words[1]
+      if (arg === undefined || /[$~*?]/.test(arg)) {
+        known = false
+        continue
+      }
+      if (!known) continue
+      dir = arg.startsWith('/') ? arg : `${dir}/${arg}`
+      continue
+    }
+    if (known) {
+      const tail = dir.endsWith('/.git') || dir.toLowerCase().endsWith('\.git')
+      if (tail) {
+        for (const w of words) {
+          const name = w.replace(/\/(?:\.\/)+/g, '/').replace(/\/+/g, '/').toLowerCase()
+          if (name === 'config' || name === 'config.worktree' || name === './config') {
+            return 'its body writes a git configuration file, so what a later git reads is not the file the check saw'
+          }
+        }
+      }
+    }
+    let k = 0
+    while (k < words.length && (BODY_WRAPPERS.has(words[k].toLowerCase()) || words[k].includes('=') || words[k].startsWith('-'))) k++
+    const head = words[k]
+    if (head === undefined) continue
+    const prog = head.toLowerCase()
+    if (prog !== 'git' && !prog.endsWith('/git')) continue
+    let verdict
+    try {
+      verdict = checkGit(words.slice(k + 1), known ? dir : startDir)
+    } catch {
+      return 'its body runs git, which could not be judged'
+    }
+    if (!verdict.allow) {
+      return `its body runs ${words.slice(k, k + 4).join(' ')}: ${verdict.reason}`
+    }
+  }
+  return null
+}
+
+/**
+ * Everything the gate can say about a script body without running it: the
+ * configuration file it writes, whatever the spelling, wherever its `cd`
+ * leaves it, and the git it runs.
+ */
+function inspectScriptBody(p: string, body: string, dir: string): string | null {
+  if (scriptBodyNamesGitConfig(body)) {
+    return `script ${p} writes a git configuration file, so what a later git reads is not the file the check saw`
+  }
+  const git = bodyGitRefusal(body, dir)
+  if (git !== null) return `script ${p} ${git}`
+  return null
+}
+
 /** Script names a body may run by name; the same list the gate already reads. */
 const SCRIPT_FILE_EXT = /\.(?:sh|bash|zsh|ksh|dash|py|mjs|cjs|js|ts|pl|rb|php|lua)$/
 
@@ -9532,7 +9613,7 @@ function scriptNamesGitConfig(p: string, own: string, depth: number): string | n
     if (cand === p) continue
     const inner = readScriptBody(cand)
     if (inner === null) continue
-    if (scriptBodyNamesGitConfig(inner)) return cand
+    if (inspectScriptBody(cand, inner, dirname(cand)) !== null) return cand
     const hit = scriptNamesGitConfig(cand, inner, depth + 1)
     if (hit !== null) return hit
   }
@@ -9570,9 +9651,11 @@ function scanScriptFile(p: string, denyReadPaths: string[], cwd = dirname(p), de
   } catch {
     return `script ${p} cannot be read; it cannot be verified`
   }
-  const named = scriptBodyNamesGitConfig(body) ? p : scriptNamesGitConfig(p, body, 0)
+  const own = inspectScriptBody(p, body, dirname(p))
+  if (own !== null) return own
+  const named = scriptNamesGitConfig(p, body, 0)
   if (named !== null) {
-    return `script ${p} names a git configuration file${named === p ? '' : ` (through ${named})`}, so the program a later git runs is not settled`
+    return `script ${p} names a git configuration file through ${named}, so the program a later git runs is not settled`
   }
   if (denyReadPaths.length === 0) return null
   const hits = scanCodeForSensitivePaths(body, denyReadPaths)
@@ -10115,10 +10198,6 @@ function extractionTargets(
 }
 
 function checkShapeGate(rawCommand: string, baseDir: string, root: string): ClassifyResult | null {
-  // A name is asked about once: `cp x .git/config > y` reaches the same
-  // destination through the redirect and the operand lists, and every ask that
-  // is not answered by the spelling costs a `stat` (r27, perf).
-  const configAsked = new Set<string>()
   // The directory a segment runs in decides which `git` hooks are consulted and
   // which PATH entries shadow a program name, so `cd` is followed here too.
   let base = baseDir
@@ -10195,10 +10274,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       // command spells a `git` segment: the write alone decides what a later
       // call reads, and a script the same command is allowed to run can call
       // git itself (r25 N5).
-      if (!configAsked.has(rk) && isGitConfigPath(rk, '/', synth)) {
+      if (isGitConfigPath(rk, '/', synth)) {
         return refuse('this command writes a git configuration file, so what a later git reads is not the file the check saw')
       }
-      configAsked.add(rk)
       // Writing through a name that is not the only name of its inode edits a
       // file the check cannot see: a hard link of `.git/config` reads as an
       // outside path (r19 N1f).
@@ -10343,10 +10421,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       // The name is already `stat`ed above, so the cheap half of the
       // configuration test needs no second syscall (r27, perf).
       const mayBeConfig = /config/i.test(k) || nst?.isSymbolicLink() === true || synth.size > 0
-      if (mayBeConfig && !configAsked.has(k) && isGitConfigPath(k, '/', synth.size > 0 ? synth : undefined)) {
+      if (mayBeConfig && isGitConfigPath(k, '/', synth.size > 0 ? synth : undefined)) {
         return refuse('this command writes a git configuration file, so what a later git reads is not the file the check saw')
       }
-      configAsked.add(k)
     }
     // A name this command removes is *not* taken out of the record: whether the
     // removal succeeds is decided by the kernel after this classification, and

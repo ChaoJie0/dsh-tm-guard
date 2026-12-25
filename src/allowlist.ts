@@ -240,7 +240,7 @@ function checkShell(verb: string, args: string[]): ShapeVerdict {
   return ALLOW
 }
 
-function checkGit(args: string[], base?: string): ShapeVerdict {
+export function checkGit(args: string[], base?: string): ShapeVerdict {
   if (hasFlag(args, '-c', '--exec-path', '--config-env')) {
     return deny('git -c/--exec-path injects configuration or code into the invocation')
   }
