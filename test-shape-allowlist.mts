@@ -1061,6 +1061,10 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     assert.equal(allowed(`cd ${root} && rm -rf node_modules && mv ${foreign}/node_modules . && cat x.txt`, root), false, 'a moved tree')
     assert.equal(allowed(`cd ${root} && cp -a ${foreign}/node_modules .`, root), false, 'an archived tree')
     assert.equal(allowed(`cd ${root} && mv /tmp/x.txt .`, root), true, 'one file is the file the text names')
+    // A relative source read after `cd` outside the workspace is outside all the
+    // same: no prefix says so, but the resolved path does (r47).
+    assert.equal(allowed(`cd ${dirname(foreign)} && cp -R evilrel/node_modules ${root} && cat x.txt`, root), false, 'relative outside source')
+    assert.equal(allowed(`cd ${dirname(foreign)} && mv evilrel/node_modules ${root}`, root), false, 'relative outside move')
     // The same entry reached from outside by a relative walk (`cd ..` then
     // `../<work>/node_modules/.bin`), which the first cut of the rule missed (r43).
     const parent = dirname(root)

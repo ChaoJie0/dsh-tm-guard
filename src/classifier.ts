@@ -10520,6 +10520,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     return out
   }
   let pathDirs: string[] | null = null
+  let rootReal: string | null = null
   const plantsIntoPath = (k: string): boolean => {
     if (!k) return false
     const dirs = (pathDirs ??= inheritedWorkspacePathDirs(base, root).map(realPath))
@@ -10761,11 +10762,17 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // a recursive test that only looks for -r/-R misses both (r46).
     const recursive = verb === 'mv' ||
       rest.some((a) => /^-[A-Za-z]*[rRa]/.test(a) || a === '--recursive' || a === '--archive')
-    const fromOutside = rest.some((a) => (a.startsWith('/') && !a.startsWith(root)) || a.startsWith('../'))
+    // Outside means outside the workspace once the source is resolved against
+    // the directory the segment runs in: after `cd /tmp/x`, the source
+    // `evilrel/node_modules` is outside although no prefix says so (r47).
+    const srcOf = (a: string): string => realPath(resolve(base, a))
+    const rootHere = (rootReal ??= realPath(root))
+    const fromOutside = rest.filter((a) => !a.startsWith("-")).slice(0, -1)
+      .some((a) => { const abs = srcOf(a); return !(abs === rootHere || abs.startsWith(rootHere + "/")) })
     // Only a source that is really a directory can carry names of its own;
     // `mv /tmp/x.txt .` moves the one file the text spells (r46).
     const srcIsTree = rest.filter((a) => !a.startsWith("-")).slice(0, -1).some((a) => {
-      const st = statSync(absKey(a, base), { throwIfNoEntry: false })
+      const st = statSync(srcOf(a), { throwIfNoEntry: false })
       return st ? st.isDirectory() : false
     })
     for (const n of createdList) {

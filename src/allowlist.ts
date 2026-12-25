@@ -468,8 +468,20 @@ export function trustedSystemDir(dir: string): boolean {
   return true
 }
 
+// Every command that writes anything asks this, and the answer only changes when
+// PATH or the workspace does: without the cache the gate spends a syscall per
+// PATH entry per command (r48, measured +20% on the perf corpus).
+const INHERITED_PATH_CACHE = new Map<string, string[]>()
+
 export function inheritedWorkspacePathDirs(base: string, root: string): string[] {
-  return workspacePathDirs(process.env.PATH ?? '', base, root, false)
+  const path = process.env.PATH ?? ''
+  const key = `${path} ${root} ${base}`
+  const hit = INHERITED_PATH_CACHE.get(key)
+  if (hit) return hit
+  const out = workspacePathDirs(path, base, root, false)
+  if (INHERITED_PATH_CACHE.size > 64) INHERITED_PATH_CACHE.clear()
+  INHERITED_PATH_CACHE.set(key, out)
+  return out
 }
 
 function workspaceProgram(
