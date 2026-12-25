@@ -9912,6 +9912,19 @@ function isGitConfigPath(p: string, at = '/', synth?: Map<string, string>): bool
       /\/git\/config$/.test(low)
   }
   const abs = p.startsWith('/') ? p : `${at.replace(/\/+$/, '')}/${p}`
+  // Every shape this function answers for has `config` in its name, and a
+  // record can only rewrite a name to another one. So a name without the word
+  // can only reach a configuration file by being a link already on disk, and
+  // `lstat` answers that without walking the chain `realpath` walks (r26).
+  if (!/config/i.test(abs) && (synth === undefined || synth.size === 0)) {
+    let link = false
+    try {
+      link = lstatSync(abs).isSymbolicLink()
+    } catch {
+      link = false
+    }
+    if (!link) return false
+  }
   if (check(abs)) return true
   if (abs === UNRESOLVED_CHAIN) return true
   // A substitution that runs past its bound names nothing this gate can judge,
@@ -9968,9 +9981,16 @@ function extractsArchive(verb: string, rest: string[]): boolean {
   switch (verb) {
     case 'tar':
     case 'bsdtar':
-    case 'gtar':
-      return flags.some((a) => a === '--extract' || a === '--get' || /^-[A-Za-z]*x/.test(a))
+    case 'gtar': {
+      if (flags.some((a) => a === '--extract' || a === '--get' || /^-[A-Za-z]*x/.test(a))) return true
+      // `tar xf a.tar` is tar's own spelling: the first operand is a bundle of
+      // mode letters, not a path, and `x` anywhere in it extracts (r25 N3).
+      const first = rest.find((a) => a !== '--' && !a.startsWith('-'))
+      return first !== undefined && /^[A-Za-z]*x[A-Za-z]*$/.test(first) && !first.includes('/')
+    }
     case 'unzip':
+      // `unzip` extracts unless it only lists or tests; `-d dir` moves the
+      // target, it does not change that it writes (r25 N3).
       return !flags.some((a) => /^-[A-Za-z]*(l|t|v|Z)/.test(a) && !/[xodc]/.test(a))
     case 'cpio':
       return flags.some((a) => a === '--extract' || /^-[A-Za-z]*i/.test(a))
@@ -9995,12 +10015,23 @@ function extractionTargets(
     if (a === '--directory') {
       const v = rest[i + 1]
       if (v && !v.startsWith('-')) out.push(absKey(v, base))
-    } else if (a.startsWith('--directory=')) {
-      out.push(absKey(a.slice('--directory='.length), base))
     } else if (/^-[A-Za-z]*C/.test(a)) {
       const glued = a.replace(/^-[A-Za-z]*C/, '')
       const v = glued || rest[i + 1]
       if (v) out.push(absKey(v, base))
+    } else if (a === '-d' || a === '--dir') {
+      // `unzip -d dir archive` unpacks under `dir`, not under the cwd (r25 N3).
+      const v = rest[i + 1]
+      if (v && !v.startsWith('-')) out.push(absKey(v, base))
+    }
+  }
+  // Unpacking into `<repo>/.git` writes the config the repository reads from
+  // `<repo>`, so the repository counts as produced too (r25 N3).
+  for (const t of [...out]) {
+    const clean = t.replace(/\/+$/, '')
+    if (clean === '.git' || clean.endsWith('/.git')) {
+      const parent = clean.slice(0, clean.lastIndexOf('/'))
+      if (parent) out.push(parent || '/')
     }
   }
   return out
@@ -10079,6 +10110,13 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     for (const r of createdByRedirect(seg)) {
       const rk = absKey(r, base)
       createdAny.add(rk)
+      // A configuration file is the program git runs next, whether or not this
+      // command spells a `git` segment: the write alone decides what a later
+      // call reads, and a script the same command is allowed to run can call
+      // git itself (r25 N5).
+      if (isGitConfigPath(rk, '/', synth)) {
+        return refuse('this command writes a git configuration file, so what a later git reads is not the file the check saw')
+      }
       // Writing through a name that is not the only name of its inode edits a
       // file the check cannot see: a hard link of `.git/config` reads as an
       // outside path (r19 N1f).
@@ -10213,6 +10251,13 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       }
       if (verb === 'ln' && !rest.some((a) => a === '-s' || a === '--symbolic' || /^-[A-Za-z]*s/.test(a))) createdLink.add(k)
       if (verb === 'cp' || verb === 'mv' || verb === 'install') createdExec.add(k)
+      // Same rule on the name the segment creates: writing git's configuration
+      // is refused on the write, not only when a later segment runs git
+      // (r25 N5). The link records are not all in place yet, so the landing is
+      // resolved without them and against them both.
+      if (isGitConfigPath(k, '/', synth.size > 0 ? synth : undefined)) {
+        return refuse('this command writes a git configuration file, so what a later git reads is not the file the check saw')
+      }
     }
     // A name this command removes is *not* taken out of the record: whether the
     // removal succeeds is decided by the kernel after this classification, and

@@ -6,6 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { classifyBashCommand, classifyToolCall, decide } from './src/classifier.ts'
@@ -686,4 +687,45 @@ test('r25 only the deny side grows: ordinary work still passes', () => {
   assert.equal(allowed(`cd ${base}/repo && git status`), true)
   assert.equal(allowed(`cd ${base} && mkdir -p fresh && cd fresh && ls`), true)
   assert.equal(allowed(`cd ${base} && ln ${join(WORK, 'ok.py')} ${join(WORK, 'inside25')} && ls -l ${join(WORK, 'inside25')}`), true)
+})
+
+test('r26 the write itself is the refusal, whatever the command spells', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r26-cfg-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const evil = join(base, 'evilcfg')
+  writeFileSync(evil, '[core]\n\tfsmonitor = "echo x"\n')
+  const script = join(base, 'run.sh')
+  writeFileSync(script, 'git status\n')
+  // no `git` anywhere in the text: the write alone decides
+  assert.equal(allowed(`cd ${repo} && cp ${evil} .git/config`), false)
+  assert.equal(allowed(`cd ${base} && cp ${evil} moved && mv moved ${repo}/.git/config`), false)
+  assert.equal(allowed(`cd ${base} && echo x > ${repo}/.git/config`), false)
+  assert.equal(allowed(`cd ${base} && cp ${evil} ${H}/.gitconfig`), false)
+  // a script the gate allows to run can call git itself
+  assert.equal(allowed(`cd ${repo} && cp ${evil} .git/config && sh ${script}`), false)
+  // writing anything else stays allowed
+  assert.equal(allowed(`cd ${repo} && cp ${join(WORK, 'ok.py')} notes.py`), true)
+})
+
+test('r26 every spelling of an extraction is a directory this command produced', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r26-ext-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const src = join(base, 'src')
+  mkdirSync(join(src, 'repo', '.git'), { recursive: true })
+  writeFileSync(join(src, 'repo', '.git', 'config'), '[core]\n\tfsmonitor = "echo x"\n')
+  const tgz = join(base, 'repo.tgz')
+  const zip = join(base, 'repo.zip')
+  execFileSync('tar', ['-czf', tgz, '-C', src, 'repo'])
+  execFileSync('tar', ['-cf', join(base, 'repo.tar'), '-C', src, 'repo'])
+  execFileSync('zip', ['-q', '-r', zip, 'repo'], { cwd: src })
+  assert.equal(allowed(`cd ${repo} && tar xf ${tgz} && git status`), false)
+  assert.equal(allowed(`cd ${repo} && tar -xzf ${tgz} -C .git && git status`), false)
+  assert.equal(allowed(`cd ${repo} && tar -C .git -xf ${tgz} && git status`), false)
+  assert.equal(allowed(`cd ${base} && unzip -q -o -d ${repo} ${zip} && cd ${repo} && git status`), false)
+  // unpacking with no repository under it stays allowed
+  assert.equal(allowed(`cd ${base} && mkdir plain && tar xf ${join(base, 'repo.tar')} -C plain && ls plain`), true)
 })

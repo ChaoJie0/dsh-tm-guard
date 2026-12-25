@@ -25,23 +25,46 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
-- **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed ten of the
-  twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers all four, and the r24 entry
-  below is left in place with the two things it got wrong marked. A link that was **already on disk** as a component of
+- **A write of git's configuration is refused by the write, and every spelling of an extraction is a directory this
+  command produced (L5-b r26).**  The twenty-fifth review closed every chain from r17 to r24 that it re-ran (26/26,
+  22/22, 12/12, 10/10, 14/14, 7/7 plus the 140-link observation, 12/12, 8/8) and left two groups. First, writing a
+  configuration file was only checked when the command also spelled a `git` segment, so `cp evil .git/config`,
+  `cp evil ~/.gitconfig`, and the same write followed by a script that calls `git` were allowed while actually setting
+  `fsmonitor` — the write now refuses on its own, through the same substitution and landing walk, with no `git` in the
+  text at all. Second, the extraction targets r25 registered missed three spellings: tar's own `xf` bundle with no
+  leading dash, `unzip -d <target>`, and a target of `<repo>/.git`, which writes the file `<repo>` reads — all three now
+  count as a directory this command produced, and `tar -C <repo>/.git` therefore refuses a following `git` in `<repo>`.
+  The per-name cost of the new write check is kept off the common path: a name without `config` in it is only examined
+  when it is a link already on disk (`lstat`, not `realpath`), because a record can only rewrite a name to another one.
+  Measured on the maintainer's laptop: `node --test` 861 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.38–2.46
+  ms/op against the 2.5 ceiling at load average 4.3–9.8; the 45-command everyday list unchanged at 20 allow / 25 deny.
+  `PERF_STRICT=1 node --test` runs the perf file in parallel with the rest and read 2.51–2.65 ms/op at the same load, so
+  the ceiling is quoted from the standalone run and the parallel one is stated rather than hidden. The r26 review has
+  not run.
+- **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
+  twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
+  link, the removal, the throw) and only partly the fourth — extraction targets were registered but not every spelling
+  of them, which r26 below finishes — and the r24 entry below is left in place with the two things it got wrong
+  marked. A link that was **already on disk** as a component of
   the destination is resolved like any other: `tmp -> .git` in place before the command, then `ln -s x tmp`, names
   `.git/x`, and so does `ln -sf`, `cp -s` and `cp -l` through it — the record is now kept on the resolved directory
   instead of the spelled one, which is what let the spelled name win the substitution. A **removal** no longer clears a
   record: `rm d` fails on a non-empty directory after the classification was made, so clearing let the still-present
   `d/link` write `.git/config`, and let a produced repository read its own config again. An **extraction** counts as a
-  directory this command produced — `tar -x`, `unzip`, `cpio -i`, `7z x`, and every `-C`/`--directory` target — because
-  unpacking a `fsmonitor` config over a clean repository's `.git/config` left the gate looking at the file it had
-  already read. Every throw from a path the text built is a deny, not only an `E*` errno: a NUL byte reaches the path API
+  directory this command produced — `tar -x`, `unzip`, `cpio -i`, `7z x`, and every `-C`/`--directory` target (as
+  written this was incomplete: `tar xf` without a leading dash, `unzip -d` and a target that is `.git` itself still
+  escaped; r26 below) — because unpacking a `fsmonitor` config over a clean repository's `.git/config` left the gate
+  looking at the file it had already read. Every throw from a path the text built is a deny, not only an `E*` errno: a NUL byte reaches the path API
   as `ERR_INVALID_ARG_VALUE` and used to escape the classification entirely. Every step of a substitution is tested for
   a config name, not only the last one, and a chain past 1024 hops is a deny (1023, 1024 and 1025 now all deny).
   Measured on the maintainer's laptop: `node --test` 859 pass / 0 fail, `PERF_STRICT=1` 2.30 ms/op against a 2.5
   ceiling on an idle host, the 45-command everyday list unchanged at 20 allow / 25 deny, and the r24 chains plus the
   r21/r22/r23 probes as re-run closed. The perf number is host-sensitive: the same build reads 2.44–2.62 ms/op while
-  the laptop is under load, so it is quoted with the state of the host. The r25 review has not run.
+  the laptop is under load, so it is quoted with the state of the host. The r25 review has run and failed this entry
+  in three places, corrected here: eleven (not ten) of the r23 chains were closed by r24, r25 answered three of the four
+  groups it opened rather than all four, and the extraction list above did not cover every spelling. Its remaining
+  finding, the unregistered extraction target and the configuration write that needed no `git` segment, is the r26 entry
+  below; this entry's own numbers were not re-measured.
 - **A record follows the filesystem, and a repository this command produced is not read (L5-b r24).**  The twenty-third
   review closed every earlier chain (r17 26/26, r18 22/22, r19 12/12, r20 10/10, r21 14/14, r22 7/7 plus the 140-link
   observation) and opened three groups. The link record now follows a directory rename (`mv d d2` carries `d/link`) and
