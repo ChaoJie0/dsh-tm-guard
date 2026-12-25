@@ -900,3 +900,23 @@ test('r31 a wrapper and a broken-up word still say git', () => {
   spell('readonly.sh', `cd ${repo}\ngit status\nnice -n 5 ls\n`)
   assert.equal(allowed(`cd ${base} && sh readonly.sh`), true)
 })
+
+test('r32 an interpreter one-liner that says git is read too', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r32-body-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const fsmon = join(base, 'fsmon.sh')
+  const spell = (name: string, body: string): void => {
+    writeFileSync(join(base, name), body)
+  }
+  spell('perl.sh', `cd ${repo}\nperl -e 'exec "git", "-c", "core.fsmonitor=${fsmon}", "status"'\n`)
+  spell('py.sh', `cd ${repo}\npython3 -c "import subprocess; subprocess.run(['git','-c','core.fsmonitor=${fsmon}','status'])"\n`)
+  spell('node.sh', `cd ${repo}\nnode -e "require('child_process').execFileSync('git',['-c','core.fsmonitor=${fsmon}','status'])"\n`)
+  spell('pywrite.sh', `cd ${repo}\npython3 -c "import subprocess; subprocess.run(['git','config','--local','core.fsmonitor','${fsmon}'])"\n`)
+  for (const n of ['perl.sh', 'py.sh', 'node.sh', 'pywrite.sh']) {
+    assert.equal(allowed(`cd ${base} && sh ${n}`), false, n)
+  }
+  spell('digit.sh', `cd ${repo}\npython3 -c "print('digit')"\n`)
+  assert.equal(allowed(`cd ${base} && sh digit.sh`), true)
+})

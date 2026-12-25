@@ -91,7 +91,13 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `nice -n 5 git`, `timeout 5 git`. A backslash is now removed wherever it stands, the string a wrapper hands to a shell
   is split into its words, and a command whose head is a wrapper is judged at every `git` it holds rather than only at
   the first word. Measured after that: `node --test` 868 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.39 ms/op at
-  load average 11.41; the 45-command list unchanged at 20 allow / 25 deny.
+  load average 11.41; the 45-command list unchanged at 20 allow / 25 deny. The r32 review then failed it once more, and
+  it is fixed here: an interpreter's own one-liner was read as argument words, so `perl -e 'exec "git", …'`,
+  `python3 -c "…subprocess.run(['git','-c',…])"` and `node -e "…execFileSync('git',…)"` ran `git -c` and wrote
+  `core.fsmonitor` while the body scan saw nothing. A one-liner handed to python, node, perl, ruby, php, lua, deno or
+  bun is now refused when it names `git` as a word of its own. Measured after that: `node --test` 869 pass / 0 fail;
+  `PERF_STRICT=1 node test-perf.mts` 2.40 ms/op at load average 9.37; the 45-command list unchanged at 20 allow / 25
+  deny.
 - **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
   twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
   link, the removal, the throw) and only partly the fourth — extraction targets were registered but not every spelling

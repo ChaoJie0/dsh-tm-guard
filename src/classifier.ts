@@ -9659,6 +9659,25 @@ function bodyGitRefusal(body: string, startDir: string, depth = 0): string | nul
         break
       }
     }
+    // A language's own one-liner runs a program too: `python3 -c`, `node -e`,
+    // `perl -e` all started `git -c` from inside a string (r32 N18). The string
+    // is not shell syntax, so what matters is whether it names git at all.
+    for (let i = 0; i < words.length; i++) {
+      const w = bare(words[i]).toLowerCase()
+      if (!/^(?:python[0-9.]*|perl|ruby|node|nodejs|php|lua|deno|bun)$/.test(w)) continue
+      for (let j = i + 1; j < words.length; j++) {
+        const opt = bare(words[j])
+        if (opt === '--') break
+        if (!/^-/.test(opt)) break
+        if (!/^-[A-Za-z]*[ecrEpP][A-Za-z]*$/.test(opt) && opt !== '--eval' && opt !== '--print' && opt !== '--command') continue
+        const code = words[j + 1]
+        if (code === undefined) break
+        if (/(?:^|[^A-Za-z0-9_])git(?:[^A-Za-z0-9_]|$)/i.test(bare(code))) {
+          return 'its body runs git from an interpreter string, so the program a later git runs is not settled'
+        }
+        break
+      }
+    }
     if (bare(words[0]) === 'cd' || bare(words[0]) === 'pushd') {
       const arg = cdArgument(words.map(bare))
       if (arg === null || /[$~*?]/.test(arg)) {
