@@ -58,7 +58,9 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   ceiling on this host at that load and is stated rather than smoothed; the r27 reviewer read 1.246 ms/op standalone at
   load 5.20 on the same machine. Also corrected in this entry after that review: the README claims about git now say
   "in the command text" and "or the body of a script whose name the text spells out", because a body the text cannot
-  name is not seen — the same residual, stated instead of implied.
+  name is not seen — the same residual, stated instead of implied. Two syscalls were then taken out of that path — a
+  name is asked about once per gate, and the name's own `stat` answers the link half of the configuration test — and the
+  final build reads 2.39–2.45 ms/op at load average 7.45 with `node --test` 864 pass / 0 fail.
 - **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
   twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
   link, the removal, the throw) and only partly the fourth — extraction targets were registered but not every spelling

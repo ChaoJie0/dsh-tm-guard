@@ -10340,7 +10340,10 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       // is refused on the write, not only when a later segment runs git
       // (r25 N5). The link records are not all in place yet, so the landing is
       // resolved without them and against them both.
-      if (!configAsked.has(k) && isGitConfigPath(k, '/', synth.size > 0 ? synth : undefined)) {
+      // The name is already `stat`ed above, so the cheap half of the
+      // configuration test needs no second syscall (r27, perf).
+      const mayBeConfig = /config/i.test(k) || nst?.isSymbolicLink() === true || synth.size > 0
+      if (mayBeConfig && !configAsked.has(k) && isGitConfigPath(k, '/', synth.size > 0 ? synth : undefined)) {
         return refuse('this command writes a git configuration file, so what a later git reads is not the file the check saw')
       }
       configAsked.add(k)
