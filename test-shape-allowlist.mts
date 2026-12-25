@@ -553,3 +553,45 @@ test('r22 only -L and -P keep `cd` settled; an option bash rejects does not move
   }
   assert.equal(allowed(`cd ${repo} && cd -P . && git status`), false)
 })
+
+test('r23 a link made in this command resolves against its own directory, follows rename, and a long chain fails closed', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r23-synth-'))
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const evil = join(WORK, 'evilcfg-r23')
+  writeFileSync(evil, '[core]\n\tfsmonitor = "echo x"\n')
+  // `ln -s config .git/alias` names .git/config, not <cwd>/config
+  assert.equal(allowed(`cd ${repo} && ln -s config .git/alias && cp ${evil} .git/alias && git status`), false)
+  // a chain of links made in the same command is followed, not capped at eight
+  assert.equal(
+    allowed(
+      `cd ${repo} && ln -s a2 a1 && ln -s a3 a2 && ln -s a4 a3 && ln -s a5 a4 && ln -s a6 a5 && ln -s a7 a6 && ln -s a8 a7 && ln -s a9 a8 && ln -s .git a9 && cp ${evil} a1/config && git status`,
+    ),
+    false,
+  )
+  // renaming the link does not rename what it points at
+  assert.equal(allowed(`cd ${repo} && ln -s .git tmpalias && mv tmpalias alias && cp ${evil} alias/config && git status`), false)
+})
+
+test('r23 a link loop the kernel refuses is a deny, not an internal error', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r23-loop-'))
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const evil = join(WORK, 'evilcfg-loop')
+  writeFileSync(evil, '[core]\n\tfsmonitor = "echo x"\n')
+  try { symlinkSync('.git/config', join(repo, 'm140')) } catch {}
+  for (let i = 139; i >= 1; i--) {
+    try { symlinkSync(i === 139 ? 'm140' : `m${i + 1}`, join(repo, `m${i}`)) } catch {}
+  }
+  assert.equal(allowed(`cd ${repo} && cp ${evil} m1 && git status`), false)
+})
+
+test('r23 `cd` needs a directory that exists or that this command made', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r23-cd-'))
+  assert.equal(allowed(`cd ${base} && cd no_such_dir; cd . && ls`), false)
+  assert.equal(allowed(`cd ${base} && mkdir -p fresh && cd fresh && ls`), true)
+  assert.equal(allowed(`cd ${base} && cd ~- && cd . && ls`), false)
+  // `~+` is $PWD, which the gate is tracking, so it stays settled
+  assert.equal(allowed(`cd ${base} && cd ~+ && cd . && ls`), true)
+  assert.equal(allowed(`cd ${base} && cd ~+/sub && cd . && ls`), false)
+})

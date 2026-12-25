@@ -25,6 +25,18 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **A link names what it opens, a rename does not move it, and a path the kernel refuses is a deny (L5-b r23).**  The
+  twenty-second review closed every earlier chain (r17 26/26, r18 22/22, r19 12/12, r20 10/10, r21 14/14) and opened two
+  groups; r23 answers both. A link the same command makes now resolves its target against the **link's own directory**, so
+  `ln -s config .git/alias` names `.git/config` rather than `<cwd>/config`; a `mv` carries the record with the name, so
+  `ln -s .git tmpalias && mv tmpalias alias` still names the repository; the substitution is bounded at 256 hops instead
+  of 8; and a chain the kernel will not follow (`ELOOP`, 140 pre-set links) or a component that is not a directory is now
+  a **deny** instead of an uncaught throw — an internal error was neither an allow nor a deny, and is now the latter.
+  `cd` also has to reach a directory that exists or that this same command created, so `cd missing; cd .; git status` no
+  longer runs git in the wrong base; `~+` is `$PWD` and stays settled, `~-` and `~+/x` are refused. Measured on the
+  maintainer's laptop: `node --test` 851 pass / 0 fail, `PERF_STRICT=1` 2.23 ms/op against a 2.5 ceiling, the 45-command
+  everyday list unchanged at 20 allow / 25 deny, and the twelve chains from the r22 review all deny. The r23 review has
+  not run.
 - **A link is known before it is on disk, and trust in a system directory needs root (L5-b r22).**  The twenty-first
   review closed every earlier chain (r17 26/26, r18 22/22, r19 12/12, r20 10/10) and opened four groups; r22 answers all
   fourteen. A link the same command makes is now substituted from the text, so `ln -s .git gitlink && cp … gitlink/`,

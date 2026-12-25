@@ -725,6 +725,9 @@ export function createdNames(verb: string, args: string[]): string[] {
   if (verb === 'cp' || verb === 'mv' || verb === 'install' || verb === 'ln' || verb === 'touch' || verb === 'tee') {
     out.push(operands[operands.length - 1])
   }
+  if (verb === 'mkdir') {
+    out.push(...operands)
+  }
   if (verb === 'chmod' || verb === 'chown') {
     out.push(...operands.slice(1))
   }

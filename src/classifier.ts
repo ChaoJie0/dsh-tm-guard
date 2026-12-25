@@ -9711,20 +9711,36 @@ export function classifyBashCommand(
   // again on the next one so filesystem changes are never served stale.
   CANON_PER_CALL = new Map()
   try {
-    const result = classifyBashCommandInner(rawCommand, denyReadPaths)
-    // r14: the shape allow-list governs the ALLOW side only. A verdict that is
-    // already a deny keeps its more precise category and reason; one that would
-    // have been allowed must first match a program+argument shape on the list.
-    if (process.env.TM_GUARD_MODE !== 'legacy' && isAllowableVerdict(result)) {
-      // The workspace root is fixed for the classification: `cd` moves the
-      // segment's directory, never the boundary a program may live in.
-      // base: the directory the shell runs in. root: the protected workspace,
-      // which a `workdir` does not move — the boundary is the workspace, not
-      // the directory a single call happens to start in (r17 A15).
-      const shape = checkShapeGate(rawCommand, ACTIVE_CWD ?? process.cwd(), protectedRoot ?? cwd ?? process.cwd())
-      if (shape) return shape
+    try {
+      const result = classifyBashCommandInner(rawCommand, denyReadPaths)
+      // r14: the shape allow-list governs the ALLOW side only. A verdict that is
+      // already a deny keeps its more precise category and reason; one that would
+      // have been allowed must first match a program+argument shape on the list.
+      if (process.env.TM_GUARD_MODE !== 'legacy' && isAllowableVerdict(result)) {
+        // The workspace root is fixed for the classification: `cd` moves the
+        // segment's directory, never the boundary a program may live in.
+        // base: the directory the shell runs in. root: the protected workspace,
+        // which a `workdir` does not move — the boundary is the workspace, not
+        // the directory a single call happens to start in (r17 A15).
+        const shape = checkShapeGate(rawCommand, ACTIVE_CWD ?? process.cwd(), protectedRoot ?? cwd ?? process.cwd())
+        if (shape) return shape
+      }
+      return result
+    } catch (err) {
+      // A path the kernel itself refuses to follow (a link loop, a component
+      // that is not a directory) is not one this gate can judge, and an
+      // uncaught throw is neither an allow nor a deny (r22 N1). It is a deny.
+      const code = (err as NodeJS.ErrnoException)?.code ?? ''
+      if (code === 'ELOOP' || code === 'ENOTDIR' || code === 'EMLINK') {
+        return {
+          category: 'unknown',
+          reason: `a path in this command cannot be resolved (${code}), so it is refused (shape allow-list)`,
+          targetPaths: [],
+          mutates: false,
+        }
+      }
+      throw err
     }
-    return result
   } finally {
     ACTIVE_CWD = prev
     CANON_PER_CALL = prevCanon
@@ -9806,7 +9822,7 @@ const SHAPE_PREFIX_WORDS = new Set(['command', 'builtin', 'exec', 'nohup', 'time
  */
 function resolveLanding(abs: string, synth?: Map<string, string>): string {
   let cur = stripPrivate(collapseDotDot(synth ? expandSynth(abs, synth) : abs))
-  for (let round = 0; round < 4; round++) {
+  for (let round = 0; round < 256; round++) {
     const missing: string[] = []
     let probe = cur
     for (;;) {
@@ -9838,9 +9854,14 @@ function resolveLanding(abs: string, synth?: Map<string, string>): string {
  * checked, so it is substituted from the text: `ln -s .git gitlink && cp x
  * gitlink/` names `.git/config` two segments before either exists (r21 N1).
  */
+// A link chain longer than we follow, or one that does not terminate, is not a
+// path this gate can judge; it is refused rather than treated as the path it
+// was spelled as (r22 N1).
+const UNRESOLVED_CHAIN = '/unresolved-link-chain'
+
 function expandSynth(abs: string, synth: Map<string, string>): string {
   let cur = abs
-  for (let round = 0; round < 8; round++) {
+  for (let round = 0; round < 256; round++) {
     const parts = cur.split('/').filter((_, i) => i > 0)
     let acc = ''
     let out = cur
@@ -9855,7 +9876,7 @@ function expandSynth(abs: string, synth: Map<string, string>): string {
     if (out === cur) return cur
     cur = stripPrivate(collapseDotDot(out))
   }
-  return cur
+  return UNRESOLVED_CHAIN
 }
 
 /** Walk the lexical link chain: a dangling link still names a landing place. */
@@ -9873,7 +9894,7 @@ function resolveLinksLexical(abs: string): string {
     const next = target.startsWith('/') ? target : `${cur.slice(0, cur.lastIndexOf('/'))}/${target}`
     cur = stripPrivate(collapseDotDot(next))
   }
-  return cur
+  return UNRESOLVED_CHAIN
 }
 
 function isGitConfigPath(p: string, at = '/', synth?: Map<string, string>): boolean {
@@ -9885,6 +9906,7 @@ function isGitConfigPath(p: string, at = '/', synth?: Map<string, string>): bool
   }
   const abs = p.startsWith('/') ? p : `${at.replace(/\/+$/, '')}/${p}`
   if (check(abs)) return true
+  if (abs === UNRESOLVED_CHAIN) return true
   // The landing place, not the spelling: a link that dangles still names the
   // file it will become the moment the same command writes through it (r19
   // N1a–N1c), and a link that resolves is judged by where it lands (r18 N6).
@@ -10091,6 +10113,24 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       if (verb === 'ln' && !rest.some((a) => a === '-s' || a === '--symbolic' || /^-[A-Za-z]*s/.test(a))) createdLink.add(k)
       if (verb === 'cp' || verb === 'mv' || verb === 'install') createdExec.add(k)
     }
+    // A rename moves the link, and the mapping has to move with it: after
+    // `ln -s .git tmpalias && mv tmpalias alias`, `alias/config` is the config
+    // (r22 N1).
+    if (verb === 'mv') {
+      const ops = rest.filter((a) => a !== '--' && !a.startsWith('-'))
+      if (ops.length >= 2) {
+        const destAbs = absKey(ops[ops.length - 1], base)
+        const destDir = statSync(resolveLanding(expandSynth(destAbs, synth), synth), { throwIfNoEntry: false })?.isDirectory() ?? false
+        for (const src of ops.slice(0, -1)) {
+          const srcAbs = absKey(src, base)
+          const target = synth.get(srcAbs) ?? resolveLanding(srcAbs, synth)
+          if (target !== srcAbs) {
+            synth.delete(srcAbs)
+            synth.set(destDir ? `${destAbs}/${srcAbs.split('/').pop() ?? ''}` : destAbs, target)
+          }
+        }
+      }
+    }
     // Any spelling that grants execute counts, symbolic or octal: `chmod u=rwx`
     // adds `x` just as `chmod +x` does (r17 A12).
     // A link out of the workspace carries the workspace file's inode with it, so
@@ -10134,7 +10174,13 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           // The link is recorded whatever it points at: a repository can sit
           // outside the protected root and still be the repository a later `git`
           // segment reads (r22).
-          synth.set(landing, symbolic ? absKey(src, base) : resolveLanding(absKey(src, base), synth))
+          // A symlink stores the text it was given, and the kernel reads that
+          // text relative to the link's own directory: `ln -s config .git/alias`
+          // names `.git/config`, not `<cwd>/config` (r22 N1).
+          const linkDir = landing.slice(0, landing.lastIndexOf('/')) || '/'
+          synth.set(landing, symbolic
+            ? (src.startsWith('/') ? stripPrivate(collapseDotDot(src)) : stripPrivate(collapseDotDot(`${linkDir}/${src}`)))
+            : resolveLanding(absKey(src, base), synth))
           if (!inWorkspace(src)) continue
           // The name can be spelled inside the workspace and still land outside,
           // because a directory in the middle is a link out (`W/outlink ->
@@ -10213,11 +10259,29 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           if (homeKnown) base = collapseDotDot(home)
         } else if (target.includes('$') || /[*?[]/.test(target)) {
           baseKnown = false
-        } else if (target === '~' || target.startsWith('~/')) {
+        } else if (target === '~') {
+          baseKnown = homeKnown
+          if (homeKnown) base = collapseDotDot(home)
+        } else if (target === '~+') {
+          // `~+` is PWD, which is where the shell already is.
+        } else if (target === '~-' || target.startsWith('~-/') || target.startsWith('~+')) {
+          // `~-` is OLDPWD, and `~+/x` is PWD/x only while PWD is settled; both
+          // are refused rather than guessed (r22 N2).
+          baseKnown = false
+        } else if (target.startsWith('~/')) {
           baseKnown = homeKnown
           if (homeKnown) base = collapseDotDot(target.replace(/^~/, home))
         } else {
-          base = target.startsWith('/') ? collapseDotDot(target) : collapseDotDot(`${base}/${target}`)
+          const next = target.startsWith('/') ? collapseDotDot(target) : collapseDotDot(`${base}/${target}`)
+          // The shell's `cd` fails and leaves the directory where it was when the
+          // target is not a directory, so the next segment still runs in `base`
+          // (r22 N2). A directory this same command creates counts.
+          const exists = statSync(resolveLanding(expandSynth(next, synth), synth), { throwIfNoEntry: false })?.isDirectory() ?? false
+          if (!exists && !createdAny.has(next)) {
+            baseKnown = false
+          } else {
+            base = next
+          }
         }
       }
     }
