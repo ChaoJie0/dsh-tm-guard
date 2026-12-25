@@ -103,7 +103,11 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   file an interpreter runs is read the same way. A name assembled by means that folding does not undo (base64, a loop,
   a value read from the environment, `eval`) is the declared residual: the gate reads text, it does not run code.
   Measured after that: `node --test` 870 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.44 ms/op at load average
-  9.9; the 45-command list unchanged at 20 allow / 25 deny.
+  9.9; the 45-command list unchanged at 20 allow / 25 deny. The r34 review found two more, both closed here: the
+  shell's own backslash strip ran before the folding, so `\x67it` arrived as `x67it` and was never decoded; and a
+  script the interpreter runs was recognised by its extension, so a Perl file with no extension was not read at all.
+  Every script an interpreter runs is now read whatever it is called. Measured after that: `node --test` 870 pass /
+  0 fail; `PERF_STRICT=1 node test-perf.mts` 2.41 ms/op; the 45-command list unchanged at 20 allow / 25 deny.
 - **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
   twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
   link, the removal, the throw) and only partly the fourth — extraction targets were registered but not every spelling

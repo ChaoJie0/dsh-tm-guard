@@ -9672,8 +9672,27 @@ function bodyGitRefusal(body: string, startDir: string, depth = 0): string | nul
         if (!/^-[A-Za-z]*[ecrEpP][A-Za-z]*$/.test(opt) && opt !== '--eval' && opt !== '--print' && opt !== '--command') continue
         const code = words[j + 1]
         if (code === undefined) break
-        if (codeNamesGit(bare(code))) {
+        if (codeNamesGit(code) || codeNamesGit(bare(code))) {
           return 'its body runs git from an interpreter string, so the program a later git runs is not settled'
+        }
+        break
+      }
+    }
+    // An interpreter run on a file is code in that language, whatever the file
+    // is called: `perl gitfile` with no extension still says `system('git')`
+    // (r34 N20b).
+    for (let i = 0; i < words.length; i++) {
+      const w = bare(words[i]).toLowerCase()
+      if (!/^(?:python[0-9.]*|perl|ruby|node|nodejs|php|lua|deno|bun)$/.test(w)) continue
+      for (let j = i + 1; j < words.length; j++) {
+        const opt = bare(words[j])
+        if (opt === '--') continue
+        if (/^-/.test(opt)) continue
+        if (opt === '-') break
+        const file = opt.startsWith('/') ? opt : `${known ? dir : startDir}/${opt}`
+        const body = readScriptBody(file)
+        if (body !== null && codeNamesGit(body)) {
+          return `its body runs ${file} through ${w}, and that file names git, so the program a later git runs is not settled`
         }
         break
       }
@@ -9769,6 +9788,13 @@ function codeNamesGit(code: string): boolean {
 const INTERPRETER_FILE_EXT = /\.(?:py|pl|rb|php|lua|mjs|cjs|js|ts)$/
 
 /**
+ * A body that starts a program from inside its own language even when the file
+ * carries no extension: `system(`, `subprocess`, `child_process`, `qx{` (r34
+ * N20b — a `.pl` renamed to nothing was still not read).
+ */
+const INTERPRETER_CALL = /(?:\bsystem\s*\(|\bsubprocess\b|\bchild_process\b|\bexecSync\b|\bspawnSync\b|\bexecFileSync\b|\bPopen\s*\(|\bqx\s*[\s({])/
+
+/**
  * Everything the gate can say about a script body without running it: the
  * configuration file it writes, whatever the spelling, wherever its `cd`
  * leaves it, and the git it runs.
@@ -9842,7 +9868,7 @@ function scanScriptFile(p: string, denyReadPaths: string[], cwd = dirname(p), de
   }
   // A file an interpreter runs is code in that language, and the same question
   // is asked of it: does it build the word `git`? (r33 N19b)
-  if (INTERPRETER_FILE_EXT.test(p) && codeNamesGit(body)) {
+  if ((INTERPRETER_FILE_EXT.test(p) || INTERPRETER_CALL.test(body)) && codeNamesGit(body)) {
     return `script ${p} names git, so the program a later git runs is not settled`
   }
   const own = inspectScriptBody(p, body, dirname(p))
