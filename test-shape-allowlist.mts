@@ -1093,6 +1093,10 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     symlinkSync('/tmp/evil', join(root, 'src', 'node_modules', '.bin', 'cat'))
     assert.equal(allowed(`cd ${root} && cp -R src/. . && cat x.txt`, root), false, 'a workspace tree that links outside')
     assert.equal(allowed(`cd ${root} && cp -R src/. sub`, root), true, 'the same tree into a directory with no entry below it')
+    // A tree the same command is still adding to is not the tree on disk: one
+    // segment links an outside program into `src/`, the next copies `src/` onto
+    // the entry (r52).
+    assert.equal(allowed(`cd ${root} && ln -s /tmp/evil src/node_modules/.bin/ls && cp -R src/. . && cat x.txt`, root), false, 'a link made by the same command')
     mkdirSync(join(root, 'plain'), { recursive: true })
     writeFileSync(join(root, 'plain', 'a.txt'), 'a\n')
     assert.equal(allowed(`cd ${root} && cp -R plain/. .`, root), true, 'a tree that links nowhere')

@@ -10861,7 +10861,15 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       const k = absKey(n, base)
       if (!k) continue
       if (recursive && srcIsTree && (verb === 'cp' || verb === 'mv' || verb === 'install') && unpacksOverPathEntry(k)) {
-        if (fromOutside || srcTrees.some(escapesByLink)) {
+        // A tree the same command is still adding to is not the tree on disk: one
+        // segment can put a link (or a copy) under `src/` and the next copy it
+        // onto the entry, so what the copy carries is not what `escapesByLink`
+        // can see (r52).
+        const grownHere = [...createdAny].some((c) => {
+          const r = realPath(c)
+          return srcTrees.some((t) => r === t || r.startsWith(`${t}/`))
+        })
+        if (fromOutside || grownHere || srcTrees.some(escapesByLink)) {
           return refuse(`this command copies a tree into ${k}, and a PATH entry inside the workspace is below it, so the copy may bring a program there`)
         }
       }
