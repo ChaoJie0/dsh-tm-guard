@@ -14,7 +14,7 @@
  *   - UNKNOWN / ambiguous → deny (conservative for zero-intervention)
  */
 
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { SYSTEM_PATH_DIRS, checkAssignments, checkGit, checkShape, createdByRedirect, createdNames, inheritedWorkspacePathDirs, pathAssignment, trustedSystemDir } from './allowlist.ts'
 import { closeSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
 
@@ -10870,8 +10870,12 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // at all is refused when the copy lands on a directory that holds a PATH
     // entry: what the link will open is decided outside the copy, and no reading
     // of the tree at this moment can settle it. Plain trees are copied as before.
+    // A plain tree is not harmless either: its own files are copied to paths
+    // under the destination, and one of them may land exactly where the PATH
+    // entry is, executable and all (`plain/node_modules/.bin/cat`, mode 755,
+    // then a bare `cat`; r62). So every member is checked by where it will land.
     const LINK_BUDGET = 4096
-    const carriesLink = (start: string): boolean => {
+    const carriesLink = (start: string, dest: string): boolean => {
       let budget = LINK_BUDGET
       const stack = [start]
       while (stack.length > 0) {
@@ -10881,6 +10885,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         for (const name of entries) {
           if (--budget < 0) return true
           const p = join(dir, name)
+          if (plantsIntoPath(`${dest}/${relative(start, p)}`)) return true
           const st = lstatSync(p, { throwIfNoEntry: false })
           if (!st) continue
           // Anything that is not a regular file or a directory names content the
@@ -10911,7 +10916,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           const r = realPath(c)
           return srcTrees.some((t) => r === t || r.startsWith(`${t}/`))
         })
-        if (fromOutside || grownHere || ranProgram || !onlyPlumbing || srcTrees.some(carriesLink)) {
+        if (fromOutside || grownHere || ranProgram || !onlyPlumbing || srcTrees.some((t) => carriesLink(t, k))) {
           return refuse(`this command copies a tree into ${k}, and a PATH entry inside the workspace is below it, so the copy may bring a program there`)
         }
       }

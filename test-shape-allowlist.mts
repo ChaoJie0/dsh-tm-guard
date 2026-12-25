@@ -1129,6 +1129,19 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     writeFileSync(join(plainTree, 'node_modules', 'dist', 'index.js'), 'x\n')
     process.env.PATH = `${join(plainTree, 'node_modules', '.bin')}:/usr/bin:/bin`
     assert.equal(allowed(`cd ${plainTree} && cp -R node_modules/. .`, plainTree), true, 'a tree with no links')
+    // A plain tree can still hold the program itself: a member that lands on
+    // the entry is the plant, executable file or not (r62).
+    const plantTree = mkdtempSync(join(tmpdir(), 'tm-r62-plant-'))
+    mkdirSync(join(plantTree, 'plain', 'node_modules', '.bin'), { recursive: true })
+    mkdirSync(join(plantTree, 'plain', 'docs'), { recursive: true })
+    mkdirSync(join(plantTree, 'node_modules', '.bin'), { recursive: true })
+    writeFileSync(join(plantTree, 'plain', 'docs', 'a.txt'), 'a\n')
+    writeFileSync(join(plantTree, 'plain', 'node_modules', '.bin', 'cat'), '#!/bin/sh\necho EVIL\n')
+    chmodSync(join(plantTree, 'plain', 'node_modules', '.bin', 'cat'), 0o755)
+    process.env.PATH = `${join(plantTree, 'node_modules', '.bin')}:/usr/bin:/bin`
+    assert.equal(allowed(`cd ${plantTree} && cp -R plain/. . && cat x.txt`, plantTree), false, 'a member that lands on the entry')
+    assert.equal(allowed(`cd ${plantTree} && cp -R plain/docs/. . && cat x.txt`, plantTree), true, 'a tree that lands beside the entry')
+    process.env.PATH = savedOwn
     // A program later in the same command writes what it likes, so the plain
     // tree is not enough when the command also runs one (r60).
     writeFileSync(join(plainTree, 'write.sh'), 'ln -sf /tmp/evil node_modules/.bin/cat\n')
