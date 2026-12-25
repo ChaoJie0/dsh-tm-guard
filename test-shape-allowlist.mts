@@ -920,3 +920,31 @@ test('r32 an interpreter one-liner that says git is read too', () => {
   spell('digit.sh', `cd ${repo}\npython3 -c "print('digit')"\n`)
   assert.equal(allowed(`cd ${base} && sh digit.sh`), true)
 })
+
+test('r33 a name built out of pieces is still the name', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r33-body-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const fsmon = join(base, 'fsmon.sh')
+  const spell = (name: string, body: string): void => {
+    writeFileSync(join(base, name), body)
+  }
+  spell('pyconcat.sh', `cd ${repo}\npython3 -c "import subprocess; subprocess.run(['g'+'it','-c','core.fsmonitor=${fsmon}','status'])"\n`)
+  spell('pyhex.sh', `cd ${repo}\npython3 -c "import os; os.system(chr(103)+'it -c core.fsmonitor=${fsmon} status')"\n`)
+  spell('nodeconcat.sh', `cd ${repo}\nnode -e "require('child_process').exec('g'+'it -c core.fsmonitor=${fsmon} status')"\n`)
+  spell('pywrite.sh', `cd ${repo}\npython3 -c "import subprocess; subprocess.run(['g'+'it','config','--local','core.fsmonitor','${fsmon}'])"\n`)
+  for (const n of ['pyconcat.sh', 'pyhex.sh', 'nodeconcat.sh', 'pywrite.sh']) {
+    assert.equal(allowed(`cd ${base} && sh ${n}`), false, n)
+  }
+  // a script file an interpreter runs is read the same way
+  writeFileSync(join(base, 'gitfile.pl'), `system('git', '-c', 'core.fsmonitor=${fsmon}', 'status');\n`)
+  spell('runpl.sh', `cd ${repo}\nperl ${base}/gitfile.pl\n`)
+  assert.equal(allowed(`cd ${base} && sh runpl.sh`), false)
+  // an ordinary one-liner and an ordinary script still run
+  spell('plain.sh', `cd ${repo}\npython3 -c "print('digit')"\n`)
+  writeFileSync(join(base, 'hello.py'), `print('hello')\n`)
+  spell('runpy.sh', `cd ${repo}\npython3 ${base}/hello.py\n`)
+  assert.equal(allowed(`cd ${base} && sh plain.sh`), true)
+  assert.equal(allowed(`cd ${base} && sh runpy.sh`), true)
+})

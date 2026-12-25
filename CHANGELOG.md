@@ -97,7 +97,13 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `core.fsmonitor` while the body scan saw nothing. A one-liner handed to python, node, perl, ruby, php, lua, deno or
   bun is now refused when it names `git` as a word of its own. Measured after that: `node --test` 869 pass / 0 fail;
   `PERF_STRICT=1 node test-perf.mts` 2.40 ms/op at load average 9.37; the 45-command list unchanged at 20 allow / 25
-  deny.
+  deny. The r33 review failed that one too — the string was read as text, so `'g'+'it'`, `chr(103)+'it'` and a
+  `system('git', …)` inside a `.pl` file an interpreter runs went unseen. Escapes are now decoded and the pieces a
+  `+`, a `chr(n)` or a `String.fromCharCode(n)` joins are folded back together before the word is looked for, and a
+  file an interpreter runs is read the same way. A name assembled by means that folding does not undo (base64, a loop,
+  a value read from the environment, `eval`) is the declared residual: the gate reads text, it does not run code.
+  Measured after that: `node --test` 870 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.44 ms/op at load average
+  9.9; the 45-command list unchanged at 20 allow / 25 deny.
 - **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
   twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
   link, the removal, the throw) and only partly the fourth — extraction targets were registered but not every spelling

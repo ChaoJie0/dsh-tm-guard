@@ -9672,7 +9672,7 @@ function bodyGitRefusal(body: string, startDir: string, depth = 0): string | nul
         if (!/^-[A-Za-z]*[ecrEpP][A-Za-z]*$/.test(opt) && opt !== '--eval' && opt !== '--print' && opt !== '--command') continue
         const code = words[j + 1]
         if (code === undefined) break
-        if (/(?:^|[^A-Za-z0-9_])git(?:[^A-Za-z0-9_]|$)/i.test(bare(code))) {
+        if (codeNamesGit(bare(code))) {
           return 'its body runs git from an interpreter string, so the program a later git runs is not settled'
         }
         break
@@ -9734,6 +9734,39 @@ function bodyGitRefusal(body: string, startDir: string, depth = 0): string | nul
   }
   return null
 }
+
+/**
+ * A string in another language folded until the names it builds are visible:
+ * escapes decoded, quotes and the `+` that joins pieces removed, `chr(103)` and
+ * `String.fromCharCode(103)` turned into the character they make. `'g'+'it'`
+ * and `"\x67it"` are `git` again (r33 N19).
+ */
+function foldCodeString(code: string): string {
+  let out = code
+  out = out.replace(/\\x([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
+  out = out.replace(/\\u([0-9A-Fa-f]{4})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
+  out = out.replace(/(?:chr|String\.fromCharCode)\(\s*(\d{1,3})\s*\)/gi, (_m, d: string) => String.fromCharCode(Number(d)))
+  out = out.replace(/[\s'"`+\\]/g, '')
+  return out.toLowerCase()
+}
+
+/** Does a foreign-language string build the word `git`? */
+function codeNamesGit(code: string): boolean {
+  const word = /(?:^|[^a-z0-9_])git(?:[^a-z0-9_]|$)/
+  // Two readings, because one is what the language joins and the other is
+  // what it merely mentions: `'g'+'it'` is joined, `"git"` is a word apart.
+  const joined = foldCodeString(code)
+  const apart = code
+    .replace(/\\x([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\u([0-9A-Fa-f]{4})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/(?:chr|String\.fromCharCode)\(\s*(\d{1,3})\s*\)/gi, (_m, d: string) => String.fromCharCode(Number(d)))
+    .replace(/['"`\\]/g, ' ')
+    .toLowerCase()
+  return word.test(joined) || word.test(apart)
+}
+
+/** Scripts an interpreter runs as a file, not as a `-c` string. */
+const INTERPRETER_FILE_EXT = /\.(?:py|pl|rb|php|lua|mjs|cjs|js|ts)$/
 
 /**
  * Everything the gate can say about a script body without running it: the
@@ -9806,6 +9839,11 @@ function scanScriptFile(p: string, denyReadPaths: string[], cwd = dirname(p), de
     body = readFileSync(p, 'utf8')
   } catch {
     return `script ${p} cannot be read; it cannot be verified`
+  }
+  // A file an interpreter runs is code in that language, and the same question
+  // is asked of it: does it build the word `git`? (r33 N19b)
+  if (INTERPRETER_FILE_EXT.test(p) && codeNamesGit(body)) {
+    return `script ${p} names git, so the program a later git runs is not settled`
   }
   const own = inspectScriptBody(p, body, dirname(p))
   if (own !== null) return own
