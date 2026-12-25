@@ -107,7 +107,15 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   shell's own backslash strip ran before the folding, so `\x67it` arrived as `x67it` and was never decoded; and a
   script the interpreter runs was recognised by its extension, so a Perl file with no extension was not read at all.
   Every script an interpreter runs is now read whatever it is called. Measured after that: `node --test` 870 pass /
-  0 fail; `PERF_STRICT=1 node test-perf.mts` 2.41 ms/op; the 45-command list unchanged at 20 allow / 25 deny.
+  0 fail; `PERF_STRICT=1 node test-perf.mts` 2.41 ms/op; the 45-command list unchanged at 20 allow / 25 deny. The
+  r35 review reached the same place from the other side — an octal escape `\147it`, a `''.join(['g','i','t'])`, a
+  `'%s%s'%('g','it')` — so the reading now decodes octal too and joins every literal a string contains in order,
+  which is what a join, a format and an adjacent-literal concatenation build. What is left is the point of the
+  mechanism, not a gap in it: the gate reads text, so a name assembled from something that is not there in the text —
+  base64 of a computed value, an environment variable, a loop over `chr(i)`, `eval` — is the declared residual, and
+  a script that does that is not distinguishable from one that does anything else in its language. Measured after
+  that: `node --test` 871 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.39 ms/op; the 45-command list unchanged
+  at 20 allow / 25 deny.
 - **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
   twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
   link, the removal, the throw) and only partly the fourth — extraction targets were registered but not every spelling

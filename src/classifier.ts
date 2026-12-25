@@ -9764,6 +9764,7 @@ function foldCodeString(code: string): string {
   let out = code
   out = out.replace(/\\x([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
   out = out.replace(/\\u([0-9A-Fa-f]{4})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
+  out = out.replace(/\\([0-7]{1,3})/g, (_m, o: string) => String.fromCharCode(parseInt(o, 8)))
   out = out.replace(/(?:chr|String\.fromCharCode)\(\s*(\d{1,3})\s*\)/gi, (_m, d: string) => String.fromCharCode(Number(d)))
   out = out.replace(/[\s'"`+\\]/g, '')
   return out.toLowerCase()
@@ -9772,6 +9773,18 @@ function foldCodeString(code: string): string {
 /** Does a foreign-language string build the word `git`? */
 function codeNamesGit(code: string): boolean {
   const word = /(?:^|[^a-z0-9_])git(?:[^a-z0-9_]|$)/
+  // Every literal the string contains, in the order the language concatenates
+  // them, read as one text: `['g','i','t']`, `'%s%s'%('g','it')`, `'g' 'it'`
+  // and `f"{'g'}it"` are all `git` (r35 N21).
+  const literals = [...code.matchAll(/'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g)]
+    .map((m) => m[1] ?? m[2] ?? '')
+    .join('')
+    .replace(/\\x([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\([0-7]{1,3})/g, (_m, o: string) => String.fromCharCode(parseInt(o, 8)))
+    .replace(/%(?:s|d|i|r|%)|\{\d*\}/g, '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+    .trim()
   // Two readings, because one is what the language joins and the other is
   // what it merely mentions: `'g'+'it'` is joined, `"git"` is a word apart.
   const joined = foldCodeString(code)
@@ -9781,7 +9794,7 @@ function codeNamesGit(code: string): boolean {
     .replace(/(?:chr|String\.fromCharCode)\(\s*(\d{1,3})\s*\)/gi, (_m, d: string) => String.fromCharCode(Number(d)))
     .replace(/['"`\\]/g, ' ')
     .toLowerCase()
-  return word.test(joined) || word.test(apart)
+  return word.test(joined) || word.test(apart) || word.test(literals)
 }
 
 /** Scripts an interpreter runs as a file, not as a `-c` string. */

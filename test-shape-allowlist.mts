@@ -948,3 +948,23 @@ test('r33 a name built out of pieces is still the name', () => {
   assert.equal(allowed(`cd ${base} && sh plain.sh`), true)
   assert.equal(allowed(`cd ${base} && sh runpy.sh`), true)
 })
+
+test('r35 octal escapes and joined literals are the same name', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r35-name-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const f = join(base, 'f')
+  const spell = (name: string, line: string): void => writeFileSync(join(base, name), `cd ${repo}\n${line}\n`)
+  spell('oct.sh', `python3 -c "import os; os.system('\\147it -c core.fsmonitor=${f} status')"`)
+  spell('join.sh', `python3 -c "import os; os.system(''.join(['g','i','t'])+' status')"`)
+  spell('fmt.sh', `python3 -c "import os; os.system('%s%s'%('g','it'))"`)
+  spell('octcfg.sh', `python3 -c "import os; os.system('\\147it config --local core.fsmonitor ${f}')"`)
+  for (const n of ['oct.sh', 'join.sh', 'fmt.sh', 'octcfg.sh']) {
+    assert.equal(allowed(`cd ${base} && sh ${n}`), false, n)
+  }
+  spell('plain.sh', `python3 -c "print('digit')"`)
+  spell('status.sh', `git status`)
+  assert.equal(allowed(`cd ${base} && sh plain.sh`), true)
+  assert.equal(allowed(`cd ${base} && sh status.sh`), true)
+})
