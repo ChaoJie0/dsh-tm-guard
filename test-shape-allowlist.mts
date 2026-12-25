@@ -1102,6 +1102,10 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     writeFileSync(join(root, 'grow.sh'), 'ln -sf /tmp/evil src/node_modules/.bin/head\n')
     assert.equal(allowed(`cd ${root} && bash grow.sh && cp -R src/. . && cat x.txt`, root), false, 'a tree a script grew')
     assert.equal(allowed(`cd ${root} && bash grow.sh && cp -R src/. sub`, root), true, 'the same copy with no entry below it')
+    // A file with more than one link shares its content with a name the tree
+    // does not show, so the copy carries an outside program (r54).
+    linkSync(join(foreignTree, 'cat'), join(root, 'src', 'node_modules', '.bin', 'head'))
+    assert.equal(allowed(`cd ${root} && cp -R src/. . && cat x.txt`, root), false, 'a hard link in the tree')
     mkdirSync(join(root, 'plain'), { recursive: true })
     writeFileSync(join(root, 'plain', 'a.txt'), 'a\n')
     assert.equal(allowed(`cd ${root} && cp -R plain/. .`, root), true, 'a tree that links nowhere')

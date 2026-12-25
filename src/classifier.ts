@@ -10859,6 +10859,10 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
             if (!(t === rootHere || t.startsWith(`${rootHere}/`))) return true
             continue
           }
+          // A file with more than one link shares its content with a name this
+          // tree does not show, so the copy carries whatever that other name is
+          // (r54).
+          if (st.isFile() && st.nlink > 1) return true
           if (st.isDirectory()) stack.push(p)
         }
       }
