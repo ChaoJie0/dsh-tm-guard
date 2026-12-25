@@ -459,6 +459,17 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   is denied.** `python3 <<PY` / `python3 <<'PY'` with `open('~/.npmrc')` in the
   body previously executed; it now fails closed before the body runs.
 
+### Known limitations (0.3.0)
+- **A name an interpreter body assembles is not folded.** The gate folds the spellings a body writes out — escapes,
+  `+`/`join`/`%s`/`chr()` concatenation, decimal and hex number lists, `fromCharCode`/`fromCodePoint`/`pack`/`format`/
+  `sprintf`/`'%c'`, `\N{…}` — and it does not evaluate the body. `String.fromCharCode(...[103,105,116])` and
+  `[103,105,116].map(String.fromCharCode).join('')` still start `git -c core.fsmonitor=…` and still write
+  `core.fsmonitor` into `.git/config` (measured on `924805f`, the twentieth review's N25). Recorded here rather than
+  fixed: closing this class by enumeration does not converge — twenty rounds each closed the spellings the previous
+  round named and the next round produced an equivalent one. The boundary this release does guarantee is argv0-level:
+  the program a segment names, the git sub-command ban, the write-landing walk, and the literal spellings listed above.
+  The structural fix — refuse any body that starts a program at all, whatever it names — is scheduled for 0.4.0,
+  because it also refuses `node scripts/build.mjs`, `npm`-style wrappers and release scripts.
 ### Changed
 - **0.3.x approval policy can be stricter than `autoApprove`.** A session whose
   approval policy is `never` now resolves every ask to `rejected` before any
