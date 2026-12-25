@@ -10551,11 +10551,18 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     'python', 'python3', 'python2', 'perl', 'ruby', 'php', 'osascript', 'pwsh',
   ])
   let ranProgram = false
-  // A program later in the same command writes what it likes too: `cp -R plain/. .`
-  // onto a PATH entry followed by `bash write.sh` that links an outside program
-  // there is one call (r60). For the copy-onto-an-entry rule the order does not
-  // matter, so the whole text is scanned for a program once.
-  const runsProgramAnywhere = shellSegments(rawCommand).some((seg) => {
+  // A program the same command runs writes what it likes, and the text does not
+  // say where: `cp -R plain/. .` onto a PATH entry followed by `bash write.sh`,
+  // `node …` or `tclsh …` that links an outside program there is one call
+  // (r60, r61). Listing the interpreters is endless (tclsh, lua, awk, R …), so
+  // the copy rule below asks the other way round: the copy onto an entry is
+  // judged only when everything else in the command is file plumbing. Anything
+  // the guard cannot read is refused instead of allowed.
+  const PLUMBING = new Set([
+    'cp', 'mv', 'ln', 'mkdir', 'rm', 'rmdir', 'touch', 'chmod',
+    'echo', 'printf', 'cat', 'tee', 'cd', 'pushd', 'popd',
+  ])
+  const onlyPlumbing = shellSegments(rawCommand).every((seg) => {
     const words = shellWords(seg).map((t) => cleanWord(t.text))
     let i = 0
     for (; i < words.length; i++) {
@@ -10569,8 +10576,8 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       break
     }
     const w = words[i]
-    if (!w) return false
-    return RUNS_CODE.has((w.split('/').pop() ?? '').toLowerCase())
+    if (!w) return true
+    return PLUMBING.has((w.split('/').pop() ?? '').toLowerCase())
   })
   const madeDirs = new Set<string>()
   const createdLink = new Set<string>()
@@ -10904,7 +10911,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           const r = realPath(c)
           return srcTrees.some((t) => r === t || r.startsWith(`${t}/`))
         })
-        if (fromOutside || grownHere || ranProgram || runsProgramAnywhere || srcTrees.some(carriesLink)) {
+        if (fromOutside || grownHere || ranProgram || !onlyPlumbing || srcTrees.some(carriesLink)) {
           return refuse(`this command copies a tree into ${k}, and a PATH entry inside the workspace is below it, so the copy may bring a program there`)
         }
       }

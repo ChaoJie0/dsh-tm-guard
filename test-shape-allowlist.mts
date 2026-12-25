@@ -1134,6 +1134,10 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     writeFileSync(join(plainTree, 'write.sh'), 'ln -sf /tmp/evil node_modules/.bin/cat\n')
     assert.equal(allowed(`cd ${plainTree} && cp -R node_modules/. . && cat x.txt`, plainTree), true, 'a plain copy and a read')
     assert.equal(allowed(`cd ${plainTree} && cp -R node_modules/. . && bash write.sh && cat x.txt`, plainTree), false, 'a program after the copy')
+    // Listing interpreters is endless: tclsh, lua, awk. Anything that is not
+    // plain file plumbing is refused rather than guessed (r61).
+    assert.equal(allowed(`cd ${plainTree} && cp -R node_modules/. . && tclsh write.tcl && cat x.txt`, plainTree), false, 'an interpreter the list never named')
+    assert.equal(allowed(`cd ${plainTree} && cp -R node_modules/. . && tar -xzf evil.tgz && cat x.txt`, plainTree), false, 'an unpack after the copy')
     process.env.PATH = savedOwn
     // A link whose target does not exist yet is filled in by whoever gets there
     // first; the same command can make it an outside link (r56).
