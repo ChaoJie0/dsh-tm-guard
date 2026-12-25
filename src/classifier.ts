@@ -10563,6 +10563,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     }
     for (const r of createdByRedirect(seg)) {
       const rk = absKey(r, base)
+      if (plantsIntoPath(rk)) return refuse(`${r} is written into a PATH entry inside the workspace, so a later segment runs it by its bare name`)
       createdAny.add(rk)
       // A configuration file is the program git runs next, whether or not this
       // command spells a `git` segment: the write alone decides what a later
@@ -10636,7 +10637,13 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // file (r24 N3). The directory it unpacks into counts as produced, so a
     // following `git` there is refused.
     if (extractsArchive(verb, rest)) {
-      for (const d of extractionTargets(rest, base, absKey, verb)) createdAny.add(d)
+      for (const d of extractionTargets(rest, base, absKey, verb)) {
+        // An archive unpacks whatever it holds, so the writing side has to judge
+        // the directory it unpacks into as well: `tar -xzf evil.tgz -C
+        // node_modules/.bin && cat x.txt` runs the archive's `cat` (r43).
+        if (plantsIntoPath(d)) return refuse(`this command unpacks into ${d}, a PATH entry inside the workspace, so a later segment runs what it holds by its bare name`)
+        createdAny.add(d)
+      }
     }
     if (verb === 'git' && !baseKnown) {
       return refuse('the directory this git command runs in is not settled by the text, so the repository it would read cannot be checked')
@@ -10840,6 +10847,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           const name = src.split('/').filter(Boolean).pop() ?? ''
           const k = absKey(name, base)
           if (!k) continue
+          if (plantsIntoPath(k)) return refuse(`${name} is written into a PATH entry inside the workspace, so a later segment runs it by its bare name`)
           createdAny.add(k)
           if (verb === 'ln' || verb === 'link') {
             if (!rest.some((a) => a === '-s' || a === '--symbolic' || /^-[A-Za-z]*s/.test(a))) createdLink.add(k)

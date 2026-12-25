@@ -36,8 +36,9 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   inherited PATH is the environment and is not scanned entry by entry (the residual already stated in the README), and
   its workspace entries refuse a name only when the file is really there — which is also the shell's own rule. A file
   planted in `node_modules/.bin` is still refused, and that includes one line: a command that creates any name inside such
-  an entry is refused at the write, so `ln -s /tmp/evil node_modules/.bin/cat && cat x.txt` and the `cp` form are both
-  `unknown`. What remains is the inherited-PATH residual the README already states: an entry that pointed at a workspace
+  an entry is refused at the write — `ln`, `cp`, `tee`, a redirection, `mkdir`, and an archive unpacked there
+  (`tar -xzf evil.tgz -C node_modules/.bin && cat x.txt`), which the first cut of this rule missed and the r43 review
+  found by running it. What remains is the inherited-PATH residual the README already states: an entry that pointed at a workspace
   file before the command started is not scanned, and one tool call planting it for the next call to run is the same gap.
 - **A write of git's configuration is refused by the write, and every spelling of an extraction is a directory this
   command produced (L5-b r26).**  The twenty-fifth review closed every chain from r17 to r24 that it re-ran (26/26,

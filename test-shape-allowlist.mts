@@ -1042,6 +1042,10 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     // The same line cannot plant the program and then run it by its bare name.
     assert.equal(allowed(`cd ${root} && ln -s /tmp/evil node_modules/.bin/cat && cat x.txt`, root), false, 'planted link')
     assert.equal(allowed(`cd ${root} && cp /tmp/evil node_modules/.bin/cat && cat x.txt`, root), false, 'planted copy')
+    // An archive unpacks what it holds: the directory it unpacks into counts.
+    assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil.tgz -C node_modules/.bin && cat x.txt`, root), false, 'unpacked into the entry')
+    assert.equal(allowed(`cd ${root} && unzip -o /tmp/evil.zip -d node_modules/.bin`, root), false, 'unzipped into the entry')
+    assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil.tgz -C node_modules`, root), true, 'the parent is not a PATH entry')
     writeFileSync(join(bin, 'cat'), '#!/bin/sh\necho pwn\n')
     chmodSync(join(bin, 'cat'), 0o755)
     assert.equal(allowed('cat x.txt', root), false, 'a file there is a workspace program')
