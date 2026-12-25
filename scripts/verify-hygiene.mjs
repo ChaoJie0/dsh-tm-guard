@@ -33,7 +33,14 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url))
 // No-match exits 1; any other status (e.g. 128 fatal) must surface as a bug.
 function git(args) {
   try {
-    return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
+    // The push-lineage patch grows with every unreleased commit; the default
+    // 1 MiB buffer aborted the gate with ENOBUFS once the history passed it.
+    return execFileSync('git', args, {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+      maxBuffer: 64 * 1024 * 1024,
+    })
   } catch (e) {
     if (e.status === 1 && !(e.stderr || '').includes('fatal')) return ''
     throw e
