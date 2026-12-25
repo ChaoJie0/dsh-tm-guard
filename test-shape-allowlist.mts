@@ -851,3 +851,31 @@ test('r29 a cd is read in every spelling, and git is found behind aliases and -e
   spell('commented.sh', `cd ${repo}\n# git config --local core.fsmonitor /tmp/x\ngit status\nls\n`)
   assert.equal(allowed(`cd ${base} && sh commented.sh`), true)
 })
+
+test('r30 a body\'s git is read through backslashes, shell flags, and any way of naming config', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r30-body-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const evil = join(base, 'evil')
+  writeFileSync(evil, '[core]\n\tfsmonitor = "echo x"\n')
+  const fsmon = join(base, 'fsmon.sh')
+  const spell = (name: string, body: string): void => {
+    writeFileSync(join(base, name), body)
+  }
+  spell('backslash.sh', `cd ${repo}\n\\git -c core.fsmonitor=${fsmon} status\n`)
+  spell('merged.sh', `sh -lc 'cd ${repo}; git -c core.fsmonitor=${fsmon} status'\n`)
+  spell('findexecsh.sh', `find ${repo} -maxdepth 0 -exec sh -c 'git -C ${repo} -c core.fsmonitor=${fsmon} status' \;\n`)
+  spell('aliasbs.sh', `shopt -s expand_aliases\nalias g='\\git'\ng -c core.fsmonitor=${fsmon} status\n`)
+  for (const n of ['backslash.sh', 'merged.sh', 'findexecsh.sh', 'aliasbs.sh']) {
+    assert.equal(allowed(`cd ${base} && sh ${n}`), false, n)
+  }
+  spell('dd.sh', `cd ${repo}\ncd .git\ndd if=${evil} of=config\n`)
+  spell('pywrite.sh', `cd ${repo}\ncd .git\npython3 -c "import shutil;shutil.copyfile('${evil}','config')"\n`)
+  spell('catredir.sh', `cd ${repo}\ncd .git\ncat ${evil} >config\n`)
+  for (const n of ['dd.sh', 'pywrite.sh', 'catredir.sh']) {
+    assert.equal(allowed(`cd ${base} && sh ${n}`), false, n)
+  }
+  spell('plain.sh', `cd ${repo}\ngit status\nls -a\n`)
+  assert.equal(allowed(`cd ${base} && sh plain.sh`), true)
+})

@@ -9615,29 +9615,50 @@ function cdArgument(words: string[]): string | null {
  * repository it names (r29 N13). The directory is followed only while the
  * text settles it; a computed one is the residual every runtime target shares.
  */
-function bodyGitRefusal(body: string, startDir: string): string | null {
+function bodyGitRefusal(body: string, startDir: string, depth = 0): string | null {
+  if (depth > 4) return 'its body nests shells deeper than this check reads'
   let dir = startDir
   let known = true
   for (const raw of bodySegments(stripBodyComments(body))) {
     const words = bodyWords(raw)
     if (words.length === 0) continue
-    if (words[0] === 'alias') {
-      if (words.slice(1).some((w) => /(?:^|[\s='"])(?:[^\s='"]*\/)?git(?:[\s'"]|$)/.test(w))) {
+    const bare = (w: string): string => w.replace(/^\\+/, '').replace(/^['"]|['"]$/g, '')
+    if (bare(words[0]) === 'alias') {
+      if (words.slice(1).some((w) => /(?:^|[\s='"])(?:[^\s='"]*\/)?git(?:[\s'"]|$)/.test(bare(w).replace(/\\/g, '')))) {
         return 'its body aliases git, so the program a later git runs is not settled'
       }
       continue
     }
-    if (words[0] === 'eval' || BODY_SHELLS.has(words[0])) {
-      const ci = words.indexOf('-c')
-      const inner = ci >= 0 ? words[ci + 1] : words[0] === 'eval' ? words.slice(1).join(' ') : undefined
+    // A shell string and an `eval` argument are code: read them as code, with
+    // the directory this body has reached (r29 N10, r30 N15b/N15c).
+    for (let i = 0; i < words.length; i++) {
+      const w = bare(words[i]).toLowerCase()
+      const isShell = BODY_SHELLS.has(w) || /\/(?:sh|bash|zsh|dash|ksh)$/.test(w)
+      if (!isShell && w !== 'eval') continue
+      let inner: string | undefined
+      if (w === 'eval') inner = words.slice(i + 1).map(bare).join(' ')
+      else {
+        for (let j = i + 1; j < words.length; j++) {
+          const opt = bare(words[j])
+          if (opt === '--') break
+          if (/^-[A-Za-z]*c[A-Za-z]*$/.test(opt)) {
+            inner = words[j + 1]
+            break
+          }
+          if (!/^-/.test(opt)) break
+        }
+      }
       if (inner !== undefined && inner !== '') {
-        const nested = bodyGitRefusal(inner, known ? dir : startDir)
+        const nested = bodyGitRefusal(bare(inner), known ? dir : startDir, depth + 1)
         if (nested !== null) return nested
       }
-      if (words[0] === 'eval') continue
+      if (w === 'eval') {
+        i = words.length
+        break
+      }
     }
-    if (words[0] === 'cd' || words[0] === 'pushd') {
-      const arg = cdArgument(words)
+    if (bare(words[0]) === 'cd' || bare(words[0]) === 'pushd') {
+      const arg = cdArgument(words.map(bare))
       if (arg === null || /[$~*?]/.test(arg)) {
         known = false
         continue
@@ -9649,30 +9670,34 @@ function bodyGitRefusal(body: string, startDir: string): string | null {
     if (known) {
       const tail = dir.split('/').filter(Boolean).pop()?.toLowerCase()
       if (tail === '.git') {
+        // Anything that names `config` here is the file git reads, however the
+        // command spells its target: `of=config`, `>config`, a code string, or
+        // the bare word (r30 N16).
         for (const w of words) {
-          const name = w.replace(/\/(?:\.\/)+/g, '/').replace(/\/+/g, '/').toLowerCase()
-          if (name === 'config' || name === 'config.worktree' || name === './config') {
+          const name = bare(w).replace(/^[<>]+/, '').replace(/^(?:of|if|file|--file|--output)=/, '')
+          const folded = name.replace(/\/(?:\.\/)+/g, '/').replace(/\/+/g, '/').toLowerCase()
+          if (folded.includes('config')) {
             return 'its body writes a git configuration file, so what a later git reads is not the file the check saw'
           }
         }
       }
     }
     for (let i = 0; i < words.length; i++) {
-      const prog = words[i].toLowerCase()
+      const prog = bare(words[i]).toLowerCase()
       if (prog !== 'git' && !prog.endsWith('/git')) continue
-      const before = words[i - 1]?.toLowerCase()
+      const before = i > 0 ? bare(words[i - 1]).toLowerCase() : undefined
       const reached = i === 0 ||
         before === undefined ||
         /^(?:-exec|-execdir|sudo|command|env|nohup|exec|time|nice)$/.test(before)
       if (!reached) continue
       let verdict
       try {
-        verdict = checkGit(words.slice(i + 1), known ? dir : startDir)
+        verdict = checkGit(words.slice(i + 1).map(bare), known ? dir : startDir)
       } catch {
         return 'its body runs git, which could not be judged'
       }
       if (!verdict.allow) {
-        return `its body runs ${words.slice(i, i + 4).join(' ')}: ${verdict.reason}`
+        return `its body runs ${words.slice(i, i + 4).map(bare).join(' ')}: ${verdict.reason}`
       }
     }
   }

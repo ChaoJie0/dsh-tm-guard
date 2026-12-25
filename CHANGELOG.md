@@ -78,7 +78,15 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   the word before it is `-exec`/`-execdir` or a wrapper, `--git-dir` makes `checkGit` read that repository's
   configuration (for text as well as bodies), and a comment line is not read as a command. Measured after that:
   `node --test` 866 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.38–2.40 ms/op at load average 9.19; the
-  45-command list unchanged at 20 allow / 25 deny.
+  45-command list unchanged at 20 allow / 25 deny. The r30 review then failed that reading twice more, both fixed
+  here: `\git`, a merged shell option (`sh -lc '…'`), and a `sh -c` that `find -exec` starts all ran `git` without the
+  word being read as `git`, and an alias written `g='\git'` slipped past the alias rule; and, once the body stands in
+  `.git`, only a bare `config` word counted, so `dd of=config`, `cat … >config` and `python3 -c "…'config'"` wrote the
+  file unseen. Backslashes are now stripped before a word is judged, the `c` in a merged flag is read as `-c`, a shell
+  or `eval` found anywhere in a command is entered with the directory the body has reached, and while the directory is
+  `.git` any mention of `config` in a command is refused. Measured after that: `node --test` 867 pass / 0 fail;
+  `PERF_STRICT=1 node test-perf.mts` 2.40–2.41 ms/op at load average 7.01; the 45-command list unchanged at 20 allow /
+  25 deny.
 - **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
   twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
   link, the removal, the throw) and only partly the fourth — extraction targets were registered but not every spelling
