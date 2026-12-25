@@ -25,19 +25,39 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
-- **Program identity, git hooks, hard links (L5-b r14.1/r14.2).**  The r14 review executed ten short chains inside
+- **Program identity, git hooks, hard links (L5-b r14.1/r14.2).**  The r14 review executed twelve short chains inside
   the allow-list, all of a kind the name does not settle. Now: a program is identified by **where it resolves** — a
   PATH winner that lives inside the directory being watched refuses the segment (a workspace-written `ls` proves
   nothing); `git commit|merge|rebase|pull|checkout|switch|reset|cherry-pick|push|am|revert|gc` inspect `.git/hooks`
   and `core.hooksPath` first and refuse when a hook would run; a read target with more than one link is compared by
   **identity** (dev:ino against the protected files), so a hard link planted in the workspace is caught; `npm|pnpm
   version`, `node --run`, `node --test`, `zsh`, `perl -d|-M`, `ruby -C`, `git rebase --exec|-x`, `tar
-  --directory=`, `sort --compress-program` are refused. Perf gate: 1.71 ms/op strict, ceiling 2.5.
+  --directory=`, `sort --compress-program` are refused. Perf gate: 2.0–2.2 ms/op on the maintainer's laptop for the
+  mixed 39-command batch the suite times (ceiling 2.5); the r15 reviewer measured 0.877 ms/op on their machine, which is
+  the same code on a faster host, so quote the batch and the host, not a single number.
+- **Identity, PATH, hook config, option spelling and links, second pass (L5-b r15).**  The fifteenth review read the
+  r14.2 allow-list through eight root-cause groups; every group was a form this module already claimed to refuse.
+  Closed: an explicit program path (`./bin/cat`, `/w/bin/cat`) was reduced to a basename before identity was checked and
+  is now judged as written; the PATH a segment runs with is taken from its own `PATH=` assignment (including
+  `bin:$PATH`) instead of the gate's environment; a login shell (`bash -l`, `sh --login`) and the assignment-borne code
+  sources (`LESSOPEN`, `LESSCLOSE`, `BASH_ENV`, `NODE_OPTIONS`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG*`,
+  `DYLD_INSERT_LIBRARIES`, …) are refused; interpreter file flags (`node --env-file`, `--env-file-if-exists`,
+  `--experimental-config-file`, `--config`, `--policy`) are refused; long options are matched as GNU abbreviations and
+  glued spellings (`git rebase --exe`, `tar -C/tmp`, `tar --dir=`, `--files-fro=`, `sort --compress-prog=`,
+  `--random-sour=`); hook inspection follows a worktree's `commondir`, `include`/`includeIf`, a lowercase `hookspath`
+  and the global/XDG config, and its cache key carries the mtime/ctime/size of everything it read, so a hook installed
+  between two classifications is seen; a read target with more than one link is compared by inode wherever it lives, and
+  a `..` that crosses a symlink is resolved to the path the kernel lands on. Also refused: a program, script or hard
+  link that this same command creates and then runs or reads, and any write into `.git/hooks`.
+  Residual, stated plainly: a file created in one tool call and executed in the next is outside what a pre-execution
+  text check can see — the gate classifies a command, not a program's history. The shape gate also costs about a third
+  more than the legacy classifier on the same batch, because the command text is parsed twice.
 - **Defaults flipped: safe shapes are listed, everything else is refused (L5-b r14).**  Thirteen reviews closed the
   individual carriers and the count kept rebounding (4 -> 12 -> 8 root-cause groups), because "deny what is known to be
   dangerous" has an inexhaustible complement.  r14 inverts the first decision: a command is allowed on shape only if its
-  verb is on a **shape allow-list** and its arguments match that verb's allowed form; anything else is `unknown`/deny
-  before the path gate runs.  The path gate is unchanged and still decides *what* an allowed verb may touch.  Legacy
+  verb is on a **shape allow-list** and its arguments match that verb's allowed form; anything else is `unknown`/deny.
+  Ordering, precisely: the shape gate is applied to the segments of a command whose earlier classification would have
+  been allowed; a verdict that was already a deny keeps its original category and reason.  The path gate is unchanged and still decides *what* an allowed verb may touch.  Legacy
   semantics stay reachable for pinning: `TM_GUARD_MODE=legacy`.
   Shape rules: inline code flags (`-c/-e/-m/-r/-I/-p/--eval/--print/--require/--import/--module/--loader`, glued or
   spaced) are refused; a program that lives outside the command text (`npm run|test|start`, `make`, `bash -c`,

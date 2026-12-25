@@ -15,7 +15,7 @@
  */
 
 import { basename, dirname, join, resolve } from 'node:path'
-import { checkShape } from './allowlist.ts'
+import { checkAssignments, checkShape, createdByRedirect, createdNames, pathAssignment } from './allowlist.ts'
 import { closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
 
 export type OpCategory =
@@ -2559,17 +2559,11 @@ function stripPrivate(p: string): string {
 
 function hardLinkToProtected(abs: string, raw: string, denyReadPaths: string[]): boolean {
   try {
-    const cwdRaw = ACTIVE_CWD ?? process.cwd()
-    let cwdReal = CWD_REAL_CACHE.get(cwdRaw)
-    if (cwdReal === undefined) {
-      cwdReal = realpathSync(cwdRaw).toLowerCase()
-      CWD_REAL_CACHE.set(cwdRaw, cwdReal)
-    }
-    // `/var` and `/private/var` are the same tree; the candidate arrives
-    // lowercased and may use either spelling, so compare on a common form.
+    // `/var` and `/private/var` are the same tree; the candidate may use either
+    // spelling, so compare on a common form.
     const cand = stripPrivate(abs)
-    const home = stripPrivate(cwdReal)
-    if (cand !== home && !cand.startsWith(home + '/')) return false
+    // The second name can live anywhere: a link planted outside the directory
+    // the command runs in is still a second name for the same inode (r15 RC7).
     const st = statSync(raw, { throwIfNoEntry: false }) ?? statSync(cand, { throwIfNoEntry: false })
     if (!st || st.nlink < 2) return false
     return protectedInodes(denyReadPaths).has(`${st.dev}:${st.ino}`)
@@ -2588,12 +2582,21 @@ function denyHitFor(paths: string[], denyReadPaths: string[]): string | null {
     // A relative operand means the directory the command runs in, not this
     // process's cwd: `cd H && cat creds` reads H/creds, and H/creds may be a
     // symlink into a deny prefix.
-    const abs = canonicalForCompare(normalizeForMatch(shellToAbsolute(p, ACTIVE_CWD)))
+    let abs = canonicalForCompare(normalizeForMatch(shellToAbsolute(p, ACTIVE_CWD)))
+    const rawAbs = p.startsWith('/') ? p : `${ACTIVE_CWD ?? process.cwd()}/${p}`
+    if (abs === '/.tmguard-dotdot-escape') {
+      // A `..` that crosses a symlink cannot be collapsed lexically, so the
+      // lexical form is a sentinel. For a read, ask the kernel where the path
+      // actually lands and match that (r15 RC7).
+      abs = canonicalForCompare(normalizeForMatch(realBestEffort(rawAbs)))
+    }
     for (const pref of prefixes) {
       if (abs === pref || abs.startsWith(pref + '/')) return p
     }
     if (process.env.TM_DBG) console.error('[dh]', { p: String(p), abs: String(abs), rawn: String(shellToAbsolute(p, ACTIVE_CWD)), t: typeof shellToAbsolute(p, ACTIVE_CWD), cwd: ACTIVE_CWD })
-    if (hardLinkToProtected(abs, shellToAbsolute(p, ACTIVE_CWD), denyReadPaths)) return p
+    // stat(2) follows symlinks itself, so the raw spelling is enough to reach
+    // the inode the read lands on; no realpath is needed on this path.
+    if (hardLinkToProtected(abs, expandHome(rawAbs), denyReadPaths)) return p
   }
   return null
 }
@@ -9785,22 +9788,47 @@ function checkShapeGate(rawCommand: string, baseDir: string): ClassifyResult | n
   // The directory a segment runs in decides which `git` hooks are consulted and
   // which PATH entries shadow a program name, so `cd` is followed here too.
   let base = baseDir
+  const refuse = (reason: string): ClassifyResult => ({
+    category: 'unknown',
+    reason: `${reason} (shape allow-list)`,
+    targetPaths: [],
+    mutates: false,
+  })
+  // Files this same command creates. The file-system sample behind the shape
+  // gate predates the command, so a program written and then run in one line is
+  // invisible to it; the text itself still names both halves (r15 RC2).
+  const createdExec = new Set<string>()
+  const createdAny = new Set<string>()
+  const createdLink = new Set<string>()
+  const absKey = (p: string, at: string): string => {
+    const abs = p.startsWith('/') ? p : `${at.replace(/\/+$/, '')}/${p}`
+    return stripPrivate(collapseDotDot(abs)).replace(/\/+$/, '')
+  }
+  const READ_EXEC_VERBS = new Set([
+    'cat', 'head', 'tail', 'wc', 'stat', 'file', 'less', 'more', 'diff', 'cmp',
+    'sort', 'jq', 'md5', 'shasum', 'sha256sum', 'grep', 'rg', 'sed', 'awk',
+    'xxd', 'od', 'strings', 'cp', 'install',
+  ])
+  const SCRIPT_RUNNERS = new Set([
+    'bash', 'sh', 'dash', 'ksh', 'zsh', 'node', 'nodejs', 'python', 'python3',
+    'ruby', 'perl', 'php', 'deno', 'bun', 'osascript', 'lua', 'tclsh',
+  ])
   for (const seg of shellSegments(rawCommand)) {
     if (/<<-?\s*['"]?[A-Za-z_]/.test(seg)) {
-      return {
-        category: 'unknown',
-        reason: 'a here-document feeds a program whose body is outside the command text (shape allow-list)',
-        targetPaths: [],
-        mutates: false,
-      }
+      return refuse('a here-document feeds a program whose body is outside the command text')
     }
     const words = shellWords(seg).map((t) => cleanWord(t.text))
+    const assigns: string[] = []
     let i = 0
     // Leading assignments and pass-through wrapper words do not change which
-    // program runs, so they are stripped before the shape is judged.
+    // program runs, so they are stripped before the shape is judged — but the
+    // assignments still decide PATH, hooks and pagers, so they are kept.
     for (; i < words.length; i++) {
       const w = words[i]
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) continue
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) {
+        assigns.push(w)
+        continue
+      }
       if (SHAPE_PREFIX_WORDS.has(w)) {
         // skip the wrapper's own numeric/flag arguments
         while (i + 1 < words.length && /^-/.test(words[i + 1])) i++
@@ -9809,11 +9837,57 @@ function checkShapeGate(rawCommand: string, baseDir: string): ClassifyResult | n
       if (/^\d*[<>]/.test(w)) continue
       break
     }
+    for (const r of createdByRedirect(seg)) createdAny.add(absKey(r, base))
+    const assignVerdict = checkAssignments(assigns)
+    if (!assignVerdict.allow) return refuse(assignVerdict.reason ?? 'an assignment loads code from outside the command text')
     if (i >= words.length) continue   // a bare assignment or redirection
-    const verb = (words[i].split('/').pop() ?? '').toLowerCase()
+    const word = words[i]
+    const verb = (word.split('/').pop() ?? '').toLowerCase()
     if (!verb) continue
     const rest = words.slice(i + 1)
-    const verdict = checkShape(verb, rest, base)
+    const createdProgram = [...createdExec].some((p) => p.split('/').pop() === verb)
+    if (createdProgram) {
+      return refuse(`this command creates a program named ${verb} and then runs it, so what runs is not the file the check saw`)
+    }
+    // Installing a hook is writing the program git runs next.
+    for (const w of words) {
+      const k = absKey(w, base)
+      if (k === absKey('.git/hooks', base) || k.startsWith(`${absKey('.git/hooks', base)}/`)) {
+        return refuse('this command writes into .git/hooks, which git runs outside the command text')
+      }
+    }
+    // `..` after a symlink is applied by the kernel to the link's target, so
+    // the path the command reads is not the path it spells (r15 RC7).
+    for (const a of rest) {
+      if (/\.\.(?:\/|$)/.test(a) && hasDotdotAcrossSymlink(a, base)) {
+        return refuse(`${a} crosses a symbolic link with .., so the file the command reaches is not the one it names`)
+      }
+    }
+    if (READ_EXEC_VERBS.has(verb)) {
+      for (const a of rest) {
+        if (createdLink.has(absKey(a, base))) {
+          return refuse(`this command creates a hard link ${a} and then reads it, so the read target is not the file the check saw`)
+        }
+      }
+    }
+    if (SCRIPT_RUNNERS.has(verb)) {
+      for (const a of rest) {
+        if (createdAny.has(absKey(a, base))) {
+          return refuse(`this command writes ${a} and then runs it as a script, so the program is not the one the check saw`)
+        }
+      }
+    }
+    const verdict = checkShape(verb, rest, base, word, pathAssignment(assigns) ?? undefined)
+    for (const n of createdNames(verb, rest)) {
+      const k = absKey(n, base)
+      if (!k) continue
+      createdAny.add(k)
+      if (verb === 'ln' && !rest.some((a) => a === '-s' || a === '--symbolic' || /^-[A-Za-z]*s/.test(a))) createdLink.add(k)
+      if (verb === 'cp' || verb === 'mv' || verb === 'install') createdExec.add(k)
+    }
+    if (verb === 'chmod' && /(?:^|[\s,])(?:[ugoa]*\+[rwxX]|[0-7]?[1357][0-7]?[0-7]?)/.test(rest.join(' '))) {
+      for (const n of createdNames(verb, rest)) createdExec.add(absKey(n, base))
+    }
     if (verdict.allow && (verb === 'cd' || verb === 'pushd') && rest.length > 0) {
       const target = rest[0]
       if (!target.includes('$') && !/[*?[]/.test(target)) {
@@ -9825,14 +9899,7 @@ function checkShapeGate(rawCommand: string, baseDir: string): ClassifyResult | n
         base = base   // an unresolvable target keeps the last known directory
       }
     }
-    if (!verdict.allow) {
-      return {
-        category: 'unknown',
-        reason: `${verdict.reason} (shape allow-list)`,
-        targetPaths: [],
-        mutates: false,
-      }
-    }
+    if (!verdict.allow) return refuse(verdict.reason ?? 'the command does not match an allowed shape')
   }
   return null
 }

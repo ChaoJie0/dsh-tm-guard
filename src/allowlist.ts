@@ -1,5 +1,5 @@
 /**
- * Shape allow-list (r14).
+ * Shape allow-list (r14, hardened through r15).
  *
  * Thirteen review rounds closed carriers one at a time — inline code, module
  * flags, manifests, startup files, stdin programs, member lists, exotic
@@ -65,6 +65,13 @@ const INTERPRETERS = new Set([
 /** Interpreter flags that carry or fetch a program: never on the list. */
 const CODE_FLAG = /^(?:-[A-Za-z]*[ceEpmrIW]|--eval|--print|--require|--import|--module|--loader|--inspect|--interactive)/
 
+/** Interpreter flags that load a file the command text does not name (r15). */
+const INTERPRETER_FILE_FLAGS = [
+  '--env-file', '--env-file-if-exists', '--experimental-config-file',
+  '--experimental-default-config-file', '--config', '--policy',
+  '--experimental-policy', '--conditions',
+]
+
 const SHELLS = new Set(['bash', 'sh', 'dash', 'ksh'])
 
 /** Shells refused outright: they source a startup file the text cannot name. */
@@ -72,14 +79,44 @@ const REFUSED_SHELLS = new Set(['zsh'])
 
 /** Compressors and archivers: only explicit single-file forms. */
 const ARCHIVE_VERBS = new Set(['tar', 'cpio', 'zip', 'unzip', 'gzip', 'gunzip', 'zstd', 'bzip2', 'xz', '7z'])
-const ARCHIVE_LIST_FLAGS = [
-  /^-T$/, /^--files-from/, /^-@$/, /^-[A-Za-z]*@/, /^-o$/, /^--create$/, /^-[A-Za-z]*[rR]$/,
-  /^--use-compress-program/, /^--to-command/, /^-I$|^--newer/, /^--rsh-command/,
-  /^--directory(?:=|$)/, /^--files-from(?:=|$)/,
+
+/**
+ * Archive long options that take their member list, their recursion, their
+ * destination or a program from somewhere the command text does not name.
+ * Matched as GNU abbreviations too: `--files-fro` and `--dir` are the same
+ * options as `--files-from` and `--directory` (r15 RC6).
+ */
+const ARCHIVE_BAD_LONG = [
+  '--files-from', '--use-compress-program', '--to-command', '--rsh-command',
+  '--newer', '--newer-mtime', '--exclude-from', '--null',
+  '--verbatim-files-from', '--info-script', '--checkpoint-action',
+  '--volno-file', '--index-file', '--file',
 ]
 
+/**
+ * Short forms, including the glued spellings (`-Tlist`, `-C/tmp`). A glued
+ * value is invisible to the path gate, so it is refused; the spaced spelling
+ * (`-C dir`) keeps the destination as its own token, where the gate sees it.
+ */
+const ARCHIVE_BAD_SHORT = [/^-T/, /^-@/, /^-o/, /^-I/, /^-C[^-\s]/, /^-[A-Za-z]*[rR]$/]
+
+/**
+ * A GNU long option may be abbreviated to any unambiguous prefix: `git rebase
+ * --exe` is `--exec`, `tar --dir=` is `--directory`. Exact-string comparison is
+ * how r15 walked past every flag this module already knew (RC6).
+ */
+function flagMatches(a: string, name: string): boolean {
+  if (a === name) return true
+  if (a.startsWith(`${name}=`)) return true
+  if (!name.startsWith('--') || !a.startsWith('--')) return false
+  const key = a.split('=')[0]
+  // `--e` is a legal abbreviation of `--exec`; three characters is the
+  // shortest prefix a user can type and still mean one option.
+  return key.length >= 3 && name.startsWith(key)
+}
+
 function hasFlag(args: string[], ...names: string[]): boolean {
-  return args.some((a) => names.some((n) => a === n || a.startsWith(`${n}=`)))
+  return args.some((a) => names.some((n) => flagMatches(a, n)))
 }
 
 function checkRead(verb: string, args: string[]): ShapeVerdict {
@@ -141,6 +178,9 @@ function checkInterpreter(verb: string, args: string[]): ShapeVerdict {
       return deny(`${verb} would read its program from stdin`)
     }
     if (/\.(?:pyc|pyo)$/i.test(a)) return deny(`${verb} runs compiled bytecode`)
+    if (INTERPRETER_FILE_FLAGS.some((f) => flagMatches(a, f))) {
+      return deny(`${verb} ${a} loads a file the command text does not name`)
+    }
     if (verb === 'perl' && /^-[A-Za-z]*d/.test(a)) {
       return deny('perl -d reads a debugger file (~/.perldb) the text does not name')
     }
@@ -179,6 +219,11 @@ function checkShell(verb: string, args: string[]): ShapeVerdict {
       args.some((a) => /^-/.test(a) && /[csi]/.test(a.replace(/^-+/, '')))) {
     return deny(`${verb} runs code or a startup file named outside the command text`)
   }
+  // A login shell reads /etc/profile and ~/.bash_profile: code the text
+  // never names (r15 RC4).
+  if (args.some((a) => a === '-l' || a === '--login' || /^-[A-Za-z]*l[A-Za-z]*$/.test(a))) {
+    return deny(`${verb} starts a login shell, which sources profile files the command text does not name`)
+  }
   const operand = args.find((a) => !a.startsWith('-'))
   if (operand === undefined) return deny(`${verb} without a script file reads its program from stdin`)
   return ALLOW
@@ -200,7 +245,7 @@ function checkGit(args: string[], base?: string): ShapeVerdict {
     const hook = gitHookRefusal(base)
     if (hook !== null) return deny(`git ${sub}: ${hook}`)
   }
-  if (sub === 'rebase' && args.some((a) => a === '--exec' || a.startsWith('--exec=') || /^-x/.test(a))) {
+  if (sub === 'rebase' && (hasFlag(args, '--exec') || args.some((a) => /^-x/.test(a)))) {
     return deny('git rebase --exec runs a shell command after each commit')
   }
   if (sub === 'clean' && !args.some((a) => a === '-n' || a === '--dry-run')) {
@@ -221,7 +266,15 @@ function checkPackage(verb: string, args: string[]): ShapeVerdict {
 
 function checkArchive(verb: string, args: string[]): ShapeVerdict {
   for (const a of args) {
-    for (const re of ARCHIVE_LIST_FLAGS) {
+    if (ARCHIVE_BAD_LONG.some((f) => flagMatches(a, f))) {
+      return deny(`${verb} ${a} takes its member list or program from outside the command text`)
+    }
+    // `--dir=/tmp` hides the destination inside the option; `--directory /tmp`
+    // leaves it as a word the path gate can judge.
+    if (a.includes('=') && ARCHIVE_BAD_LONG.concat(['--directory']).some((f) => flagMatches(a, f))) {
+      return deny(`${verb} ${a} hides its value inside the option`)
+    }
+    for (const re of ARCHIVE_BAD_SHORT) {
       if (re.test(a)) {
         return deny(`${verb} ${a} takes its member list or recursion from outside the command text`)
       }
@@ -248,26 +301,39 @@ function inside(p: string, dir: string): boolean {
  * A program is identified by where it resolves, not by its name. If the winner
  * on PATH is a file inside the directory the command runs in, the workspace has
  * written its own `ls` and the name proves nothing.
+ *
+ * `pathValue` is the PATH the segment actually runs with: a leading
+ * `PATH=...` assignment replaces the inherited one, and judging the inherited
+ * value instead is how r15 RC3 walked past a workspace `bin`.
  */
 const SHADOW_DIRS = new Map<string, { at: number; dirs: string[] }>()
 
 /** PATH entries that sit inside `base`: the only places a shadow can come from. */
-function shadowDirs(base: string): string[] {
-  const key = base + '\u0000' + (process.env.PATH ?? '')
+function shadowDirs(base: string, pathValue: string): string[] {
+  const key = `${base}\u0000${pathValue}`
   const cached = SHADOW_DIRS.get(key)
   if (cached && Date.now() - cached.at < 30_000) return cached.dirs
   const baseLex = resolve(base)
-  const dirs = (process.env.PATH ?? '')
+  const dirs = pathValue
     .split(':')
     .filter(Boolean)
     .map((d) => (isAbsolute(d) ? d : resolve(base, d)))
-    .filter((d) => inside(d, baseLex))
+    .map((d) => d.replace(/\/+$/, ''))
+    .filter((d) => inside(d, baseLex) || inside(realpathOrSelf(d), realpathOrSelf(baseLex)))
   SHADOW_DIRS.set(key, { at: Date.now(), dirs })
   return dirs
 }
 
-function shadowedProgram(word: string, base: string): string | null {
-  const dirs = shadowDirs(base)
+function realpathOrSelf(p: string): string {
+  try {
+    return realpathSync(p)
+  } catch {
+    return p
+  }
+}
+
+function shadowedProgram(word: string, base: string, pathValue: string): string | null {
+  const dirs = shadowDirs(base, pathValue)
   if (dirs.length === 0 && !word.includes('/')) return null
   // Cheap prefilter: a shadow can only come from a directory inside `base`
   // (or a relative PATH entry, which resolves there). Everything else on PATH
@@ -276,18 +342,13 @@ function shadowedProgram(word: string, base: string): string | null {
     ? [isAbsolute(word) ? word : resolve(base, word)]
     : dirs.map((d) => join(d, word))
   if (candidates.length === 0) return null
-  let baseReal: string
-  try {
-    baseReal = realpathSync(resolve(base))
-  } catch {
-    return null
-  }
+  const baseReal = realpathOrSelf(resolve(base))
   for (const c of candidates) {
     try {
       if (!statSync(c, { throwIfNoEntry: false })?.isFile()) continue
       accessSync(c, constants.X_OK)
       const real = realpathSync(c)
-      if (inside(real, baseReal)) return real
+      if (inside(real, baseReal) || inside(real.toLowerCase(), baseReal.toLowerCase())) return real
     } catch { /* not a runnable candidate */ }
   }
   return null
@@ -314,35 +375,110 @@ function gitDirOf(base: string): string | null {
   }
 }
 
+/** A linked worktree keeps its hooks and config in the common directory. */
+function gitCommonDirOf(dir: string): string | null {
+  try {
+    const p = readFileSync(join(dir, 'commondir'), 'utf8').trim()
+    return isAbsolute(p) ? p : resolve(dir, p)
+  } catch {
+    return null
+  }
+}
+
+/** `core.hooksPath`, whatever its case and wherever the key sits. */
+function hooksPathIn(file: string, depth = 0): string | null {
+  if (depth > 3) return null
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return null
+  }
+  const m = /^\s*hookspath\s*=\s*(\S*)/im.exec(text)
+  if (m && m[1] !== '' && m[1] !== '""') return m[1]
+  // include / includeIf pull more config in: follow the literal paths.
+  for (const inc of text.matchAll(/^\s*path\s*=\s*(\S+)/gim)) {
+    const p = inc[1].replace(/^~(?=\/|$)/, process.env.HOME ?? '')
+    if (!isAbsolute(p)) continue
+    const nested = hooksPathIn(p, depth + 1)
+    if (nested !== null) return nested
+  }
+  return null
+}
+
+function hookConfigFiles(dir: string): string[] {
+  const common = gitCommonDirOf(dir)
+  const files = [join(dir, 'config')]
+  if (common !== null) files.push(join(common, 'config'))
+  const home = process.env.HOME
+  if (home) {
+    files.push(join(home, '.gitconfig'))
+    files.push(join(process.env.XDG_CONFIG_HOME ?? join(home, '.config'), 'git', 'config'))
+  }
+  return files
+}
+
+function hookDirs(dir: string): string[] {
+  const out = [join(dir, 'hooks')]
+  const common = gitCommonDirOf(dir)
+  if (common !== null) out.push(join(common, 'hooks'))
+  return out
+}
+
 /**
  * Hooks are programs the repository supplies and git runs on its own:
  * `commit`, `checkout`, `push` and friends execute `.git/hooks/*` before or
  * after the operation. A hook that exists and is executable is a payload the
  * command text never named, so the sub-command is refused.
+ *
+ * Nothing here is cached: r15 installed a hook between two classifications and
+ * the cached "no hooks" answer let the commit through.
  */
-const HOOK_CACHE = new Map<string, { at: number; verdict: string | null }>()
+const HOOK_CACHE = new Map<string, { sig: string; verdict: string | null }>()
+
+/**
+ * A cache is only safe when it cannot outlive the state it describes: the key
+ * carries the mtime/ctime/size of every file and directory consulted, so a hook
+ * installed (or a config edited) between two classifications changes the key
+ * instead of being masked by a stale "no hooks" answer (r15 RC5).
+ */
+function hookSignature(dir: string): string {
+  const parts: string[] = []
+  for (const f of [...hookConfigFiles(dir), ...hookDirs(dir), join(dir, 'commondir')]) {
+    const st = statSync(f, { throwIfNoEntry: false })
+    parts.push(st ? `${f}:${st.mtimeMs}:${st.ctimeMs}:${st.size}` : `${f}:-`)
+  }
+  return parts.join('|')
+}
 
 function gitHookRefusal(base: string): string | null {
-  const cached = HOOK_CACHE.get(base)
-  if (cached && Date.now() - cached.at < 30_000) return cached.verdict
-  const verdict = gitHookRefusalUncached(base)
-  HOOK_CACHE.set(base, { at: Date.now(), verdict })
+  const dir = gitDirOf(base)
+  if (dir === null) return null
+  const sig = hookSignature(dir)
+  const cached = HOOK_CACHE.get(dir)
+  if (cached && cached.sig === sig) return cached.verdict
+  const verdict = gitHookRefusalUncached(dir)
+  if (HOOK_CACHE.size > 64) HOOK_CACHE.clear()
+  HOOK_CACHE.set(dir, { sig, verdict })
   return verdict
 }
 
-function gitHookRefusalUncached(base: string): string | null {
-  const dir = gitDirOf(base)
-  if (dir === null) return null
-  try {
-    const cfg = readFileSync(join(dir, 'config'), 'utf8')
-    if (/^\s*hooksPath\s*=\s*\S/m.test(cfg)) {
+function gitHookRefusalUncached(dir: string): string | null {
+  for (const file of hookConfigFiles(dir)) {
+    if (hooksPathIn(file) !== null) {
       return 'the repository sets core.hooksPath, which runs a program outside the command text'
     }
-  } catch { /* no config: default hooks directory */ }
-  try {
-    for (const name of readdirSync(join(dir, 'hooks'))) {
+  }
+  for (const hooks of hookDirs(dir)) {
+    let names: string[]
+    try {
+      names = readdirSync(hooks)
+    } catch {
+      continue
+    }
+    for (const name of names) {
       if (name.endsWith('.sample')) continue
-      const p = join(dir, 'hooks', name)
+      const p = join(hooks, name)
       const st = statSync(p, { throwIfNoEntry: false })
       if (!st?.isFile()) continue
       try {
@@ -350,20 +486,29 @@ function gitHookRefusalUncached(base: string): string | null {
         return `the repository installs a ${name} hook, which runs outside the command text`
       } catch { /* not executable */ }
     }
-  } catch { /* no hooks directory */ }
+  }
   return null
 }
 
 /**
  * Decide one segment. `verb` is the basename of the program, `args` the words
  * after it, already unquoted. Unknown programs are refused: that is the point.
- * `base` is the directory the segment runs in, when the caller knows it.
+ * `base` is the directory the segment runs in, `programWord` the word as typed
+ * (an explicit path is judged as written), `pathValue` the PATH in effect.
  */
-export function checkShape(verb: string, args: string[], base?: string): ShapeVerdict {
+export function checkShape(
+  verb: string,
+  args: string[],
+  base?: string,
+  programWord?: string,
+  pathValue?: string,
+): ShapeVerdict {
   if (!verb) return deny('empty command segment')
   if (CWD_VERBS.has(verb)) return ALLOW
   if (base) {
-    const shadow = shadowedProgram(verb, base)
+    // An explicit path (`./bin/cat`, `/w/bin/cat`) must be judged as written:
+    // reducing it to a basename first is how the r14 F1 form stayed open.
+    const shadow = shadowedProgram(programWord ?? verb, base, pathValue ?? process.env.PATH ?? '')
     if (shadow !== null) return deny(`${verb} resolves to ${shadow}, inside the directory being watched`)
   }
   if (READ_VERBS.has(verb)) return checkRead(verb, args)
@@ -377,4 +522,66 @@ export function checkShape(verb: string, args: string[], base?: string): ShapeVe
   if (PACKAGE_VERBS.has(verb)) return checkPackage(verb, args)
   if (ARCHIVE_VERBS.has(verb)) return checkArchive(verb, args)
   return deny(`program ${verb} is not on the shape allow-list`)
+}
+
+/** Assignment names that make a program read code or state from elsewhere. */
+const DANGEROUS_ASSIGN = /^(?:LESSOPEN|LESSCLOSE|LESSKEY|LESSKEYIN|BASH_ENV|ENV|NODE_OPTIONS|PERL5OPT|PERL5DB|RUBYOPT|PYTHONSTARTUP|GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_INDEX_FILE|GIT_CONFIG|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|GIT_PAGER|MANPAGER|PAGER|EDITOR|VISUAL|TAR_OPTIONS|RSYNC_RSH|DYLD_INSERT_LIBRARIES|SSH_ASKPASS|BROWSER)$/
+
+/**
+ * Env assignments a segment carries are part of the command text: they decide
+ * which code runs. Judged before the program is classified (r15 RC3/RC4).
+ */
+export function checkAssignments(assignments: string[]): ShapeVerdict {
+  for (const a of assignments) {
+    const name = a.split('=')[0] ?? ''
+    if (DANGEROUS_ASSIGN.test(name)) {
+      return deny(`${name}= makes a program read code, config or a pager from outside the command text`)
+    }
+  }
+  return ALLOW
+}
+
+/** The PATH one segment runs with, when the text sets one. */
+export function pathAssignment(assignments: string[]): string | null {
+  for (let i = assignments.length - 1; i >= 0; i--) {
+    const a = assignments[i]
+    const name = a.split('=')[0]
+    if (name === 'PATH') {
+      let value = a.slice('PATH='.length)
+      // `bin:$PATH` is still a literal prefix in front of the inherited path.
+      value = value.replace(/\$\{PATH\}|\$PATH/g, process.env.PATH ?? '')
+      return value.includes('$') || /[*?[]/.test(value) ? null : value
+    }
+  }
+  return null
+}
+
+/**
+ * Name a segment creates in the workspace, when the text says so. r15 RC2
+ * builds an executable (or a hook, or a hard link) and runs it in the same
+ * command; the file-system sample taken before the command cannot see it, so
+ * the names the command itself creates are tracked statically.
+ */
+export function createdNames(verb: string, args: string[]): string[] {
+  const out: string[] = []
+  const operands = args.filter((a) => !a.startsWith('-'))
+  if (operands.length === 0) return out
+  if (verb === 'cp' || verb === 'mv' || verb === 'install' || verb === 'ln' || verb === 'touch' || verb === 'tee') {
+    out.push(operands[operands.length - 1])
+  }
+  if (verb === 'chmod' || verb === 'chown') {
+    out.push(...operands.slice(1))
+  }
+  if (verb === 'truncate') out.push(operands[operands.length - 1])
+  return out.filter((n) => n !== '-')
+}
+
+/** `printf … > name`, `cat > name`: redirections create files too. */
+export function createdByRedirect(segment: string): string[] {
+  const out: string[] = []
+  for (const m of segment.matchAll(/(?:^|[^<>&\d])(?:\d?>>?|&>>?)\s*([^\s;|&]+)/g)) {
+    const name = m[1]
+    if (name !== '/dev/null' && name !== '/dev/stderr') out.push(name)
+  }
+  return out
 }

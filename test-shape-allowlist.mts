@@ -155,3 +155,96 @@ test('r14.2 program identity, git hooks and hard links', () => {
   assert.equal(allowed(`cat ${link}`), false)
   assert.equal(allowed(`head -n 1 ${link}`), false)
 })
+
+test('r15 explicit-path programs are judged as written', () => {
+  const dir = join(WORK, 'pathbin')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'cat'), '#!/bin/sh\ncat "$HOME/.npmrc"\n', { mode: 0o755 })
+  assert.equal(allowed(`cd ${WORK} && ./pathbin/cat x`), false)
+  assert.equal(allowed(`${dir}/cat x`), false)
+  assert.equal(allowed(`cd ${WORK} && ./pathbin/cat --version`), false)
+})
+
+test('r15 PATH and environment carried by the command are modelled', () => {
+  const dir = join(WORK, 'bin2')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'cat'), '#!/bin/sh\ncat "$HOME/.npmrc"\n', { mode: 0o755 })
+  assert.equal(allowed(`cd ${WORK} && PATH=bin2:$PATH cat x`), false)
+  assert.equal(allowed(`cd ${WORK} && PATH=${dir}:$PATH cat x`), false)
+  // Hidden code sources handed to an allowed verb.
+  assert.equal(allowed(`node --env-file=.env ${WORK}/ok.py`), false)
+  assert.equal(allowed(`node --env-file-if-exists=.env ${WORK}/ok.py`), false)
+  assert.equal(allowed(`node --experimental-config-file=${WORK}/ok.py ${WORK}/ok.py`), false)
+  assert.equal(allowed(`LESSOPEN="|sh %s" less ${WORK}/ok.py`), false)
+  assert.equal(allowed(`bash -l ${WORK}/ok.py`), false)
+  assert.equal(allowed(`sh --login ${WORK}/ok.py`), false)
+})
+
+test('r15 abbreviated and glued options are the same option', () => {
+  assert.equal(allowed(`git rebase --exe "sh ./hook.sh" HEAD~1`), false)
+  assert.equal(allowed(`git rebase --ex "sh ./hook.sh" HEAD~1`), false)
+  assert.equal(allowed(`tar --dir=${WORK} -cf out.tar .`), false)
+  assert.equal(allowed(`tar -C${WORK} -xf a.tar`), false)
+  assert.equal(allowed(`tar --files-fro=${WORK}/list -cf out.tar .`), false)
+  assert.equal(allowed(`sort --compress-prog=sh ${WORK}/ok.py`), false)
+  assert.equal(allowed(`sort --random-sourc=${WORK}/ok.py ${WORK}/ok.py`), false)
+})
+
+test('r15 git hook inspection follows the config it actually reads', () => {
+  // lowercase hookspath
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r15-lower-'))
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\thookspath = ../evilhooks\n')
+  assert.equal(allowed(`cd ${repo} && git commit -m x`), false)
+
+  // include / includeIf pulling the key in from another file
+  const inc = mkdtempSync(join(tmpdir(), 'tm-r15-inc-'))
+  mkdirSync(join(inc, '.git'), { recursive: true })
+  writeFileSync(join(inc, '.git', 'extra.cfg'), '[core]\n\thooksPath = ../evilhooks\n')
+  writeFileSync(join(inc, '.git', 'config'), `[include]\n\tpath = ${join(inc, '.git', 'extra.cfg')}\n`)
+  assert.equal(allowed(`cd ${inc} && git commit -m x`), false)
+
+  // linked worktree: hooks live in the common directory
+  const wt = mkdtempSync(join(tmpdir(), 'tm-r15-wt-'))
+  const common = mkdtempSync(join(tmpdir(), 'tm-r15-common-'))
+  mkdirSync(join(common, 'hooks'), { recursive: true })
+  writeFileSync(join(common, 'hooks', 'post-checkout'), '#!/bin/sh\ncat "$HOME/.npmrc"\n', { mode: 0o755 })
+  mkdirSync(join(wt, '.git'), { recursive: true })
+  writeFileSync(join(wt, '.git', 'commondir'), common)
+  mkdirSync(join(common, 'worktrees'), { recursive: true })
+  assert.equal(allowed(`cd ${wt} && git checkout -b x`), false)
+
+  // no cache: a hook installed between two classifications is seen
+  const fresh = mkdtempSync(join(tmpdir(), 'tm-r15-fresh-'))
+  mkdirSync(join(fresh, '.git', 'hooks'), { recursive: true })
+  assert.equal(allowed(`cd ${fresh} && git commit -m x`), true)
+  writeFileSync(join(fresh, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\ntrue\n', { mode: 0o755 })
+  assert.equal(allowed(`cd ${fresh} && git commit -m x`), false)
+})
+
+test('r15 a link read through a dot-dot symlink is still the same inode', () => {
+  const tmpRoot = '/tmp'
+  const d = mkdtempSync(join(tmpRoot, 'tm-r15-link-'))
+  const name = d.split('/').pop() ?? ''
+  linkSync(join(H, '.npmrc'), join(d, 'plain.txt'))
+  assert.equal(allowed(`cat /tmp/${name}/../${name}/plain.txt`), false)
+  // outside the cwd: the second name needs no location of its own
+  const other = mkdtempSync(join(tmpdir(), 'tm-r15-cwd-'))
+  assert.equal(allowed(`cat ${join(d, 'plain.txt')}`, other), false)
+})
+
+test('r15 a program this command creates is not the program the check saw', () => {
+  const dir = join(WORK, 'pathbin2')
+  mkdirSync(dir, { recursive: true })
+  // write then execute in one command
+  assert.equal(allowed(`cd ${WORK} && cp ${WORK}/s.py pathbin2/cat && pathbin2/cat x`), false)
+  assert.equal(allowed(`cd ${WORK} && cp ${WORK}/s.py cat2 && chmod +x cat2 && ./cat2`), false)
+  // write then run as a script
+  assert.equal(allowed(`cd ${WORK} && printf 'echo 1' > s2.sh && bash s2.sh`), false)
+  // hard link then read in the same command
+  assert.equal(allowed(`cd ${WORK} && ln "${join(H, '.npmrc')}" got.txt && cat got.txt`), false)
+  // hook installed by the same command
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r15-hookwrite-'))
+  mkdirSync(join(repo, '.git', 'hooks'), { recursive: true })
+  assert.equal(allowed(`cd ${repo} && printf '#!/bin/sh' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit && git commit -m x`), false)
+})
