@@ -434,15 +434,23 @@ export const SYSTEM_PATH_DIRS = new Set([
  */
 export function trustedSystemDir(dir: string): boolean {
   if (!SYSTEM_PATH_DIRS.has(dir)) return false
-  // Asked of the mode bits, not of `access`: inside a tool sandbox `access`
-  // answers EPERM for a directory the user can in fact write, which would let a
-  // name in this list cover a link the agent planted (r20 N4).
+  // Three things have to hold, and none of them is `access` (which a tool
+  // sandbox answers EPERM for a directory this user can write): the path is the
+  // directory itself and not a link to one, root owns it, and no group or other
+  // write bit is set. Ownership by root is what makes the mode bits binding: a
+  // directory this user owns is one this user can `chmod +w` at any time, and an
+  // ACL can grant a write the mode bits do not show (r21 N3).
+  const lst = lstatSync(dir, { throwIfNoEntry: false })
+  if (!lst || !lst.isDirectory()) return false
   const st = statSync(dir, { throwIfNoEntry: false })
   if (!st || !st.isDirectory()) return false
-  const mode = st.mode & 0o7777
-  if ((mode & 0o022) !== 0) return false                       // group/other write
-  const uid = typeof process.getuid === 'function' ? process.getuid() : -1
-  if (uid >= 0 && st.uid === uid && (mode & 0o200) !== 0) return false  // ours, and writable
+  if (st.uid !== 0) return false
+  if ((st.mode & 0o022) !== 0) return false
+  try {
+    if (realpathSync(dir) !== dir.replace(/\/+$/, '')) return false
+  } catch {
+    return false
+  }
   return true
 }
 

@@ -25,6 +25,19 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **A link is known before it is on disk, and trust in a system directory needs root (L5-b r22).**  The twenty-first
+  review closed every earlier chain (r17 26/26, r18 22/22, r19 12/12, r20 10/10) and opened four groups; r22 answers all
+  fourteen. A link the same command makes is now substituted from the text, so `ln -s .git gitlink && cp … gitlink/`,
+  `ln -s .git/config alias && cp … alias` and `cp -l .git/config alias && cat … > alias` all name the config before the
+  link exists, and the record is kept whether or not the repository sits inside the protected root. The outward-link
+  check judges the landing after **every** component instead of stopping at a lexical path that is inside: with
+  `W/outlink -> P/outdir`, `cp -l`, `ln` and `cp -s` into `W/outlink/` are refused. A directory counts as the system's
+  only if root owns it, it is not a link, and no group/other write bit is set — a directory this user owns can be made
+  writable at will, and an ACL grants writes the mode bits do not show, so `0555`-owned and ACL'd directories no longer
+  pass. `cd -e`/`-n`/`-@` are invalid options in bash and do not move the directory, so only `-L`/`-P` keep it settled.
+  Measured on the maintainer's laptop: `node --test` 848 pass / 0 fail, `PERF_STRICT=1` 2.22 ms/op against a 2.5
+  ceiling, the 45-command everyday list unchanged at 20 allow / 25 deny, and the fourteen chains from the r21 review all
+  deny. The r22 review has not run.
 - **Every component of a landing, and every source of a link (L5-b r21).**  The twentieth review closed r17's
   twenty-six items, all 22 of r18's, and 11 of r19's 12, and opened four groups of its own; r21 answers all ten of its
   chains. A git config write is now resolved through **every component**: a write into a link to `.git`

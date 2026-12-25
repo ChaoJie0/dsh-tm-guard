@@ -9804,8 +9804,8 @@ const SHAPE_PREFIX_WORDS = new Set(['command', 'builtin', 'exec', 'nohup', 'time
  * (r20 N1). A dangling leaf whose parent is a link is the common case:
  * `P/cfgdir_link/config` names `.git/config` before it exists.
  */
-function resolveLanding(abs: string): string {
-  let cur = stripPrivate(collapseDotDot(abs))
+function resolveLanding(abs: string, synth?: Map<string, string>): string {
+  let cur = stripPrivate(collapseDotDot(synth ? expandSynth(abs, synth) : abs))
   for (let round = 0; round < 4; round++) {
     const missing: string[] = []
     let probe = cur
@@ -9833,6 +9833,31 @@ function resolveLanding(abs: string): string {
   return cur
 }
 
+/**
+ * A link this same command made is not on disk when the segment that uses it is
+ * checked, so it is substituted from the text: `ln -s .git gitlink && cp x
+ * gitlink/` names `.git/config` two segments before either exists (r21 N1).
+ */
+function expandSynth(abs: string, synth: Map<string, string>): string {
+  let cur = abs
+  for (let round = 0; round < 8; round++) {
+    const parts = cur.split('/').filter((_, i) => i > 0)
+    let acc = ''
+    let out = cur
+    for (let i = 0; i < parts.length; i++) {
+      acc += `/${parts[i]}`
+      const target = synth.get(acc)
+      if (target !== undefined) {
+        out = `${target.replace(/\/+$/, '')}${parts.slice(i + 1).map((x) => `/${x}`).join('')}`
+        break
+      }
+    }
+    if (out === cur) return cur
+    cur = stripPrivate(collapseDotDot(out))
+  }
+  return cur
+}
+
 /** Walk the lexical link chain: a dangling link still names a landing place. */
 function resolveLinksLexical(abs: string): string {
   let cur = abs
@@ -9851,9 +9876,9 @@ function resolveLinksLexical(abs: string): string {
   return cur
 }
 
-function isGitConfigPath(p: string, at = '/'): boolean {
+function isGitConfigPath(p: string, at = '/', synth?: Map<string, string>): boolean {
   const check = (q: string): boolean => {
-    const low = q.toLowerCase().replace(/\/+$/, '')
+    const low = q.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '')
     return /\/\.git\/(?:config|config\.worktree)$/.test(low) ||
       /\/\.gitconfig$/.test(low) ||
       /\/git\/config$/.test(low)
@@ -9863,9 +9888,9 @@ function isGitConfigPath(p: string, at = '/'): boolean {
   // The landing place, not the spelling: a link that dangles still names the
   // file it will become the moment the same command writes through it (r19
   // N1a–N1c), and a link that resolves is judged by where it lands (r18 N6).
-  if (check(resolveLanding(abs))) return true
+  if (check(resolveLanding(abs, synth))) return true
   try {
-    return check(realpathSync(abs))
+    return check(realpathSync(abs, undefined))
   } catch {
     return false
   }
@@ -9898,6 +9923,10 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   const createdExec = new Set<string>()
   const createdAny = new Set<string>()
   const createdLink = new Set<string>()
+  // Names this command links into place, with their targets, so a later segment
+  // is judged by what the link will open rather than by a name that is not on
+  // disk yet (r21 N1).
+  const synth = new Map<string, string>()
   const absKey = (p: string, at: string): string => {
     const abs = p.startsWith('/') ? p : `${at.replace(/\/+$/, '')}/${p}`
     return stripPrivate(collapseDotDot(abs)).replace(/\/+$/, '')
@@ -10008,7 +10037,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     if (verb === 'git' && !baseKnown) {
       return refuse('the directory this git command runs in is not settled by the text, so the repository it would read cannot be checked')
     }
-    if (verb === 'git' && [...createdAny].some((k) => isGitConfigPath(k))) {
+    if (verb === 'git' && [...createdAny].some((k) => isGitConfigPath(k, '/', synth))) {
       return refuse('this command writes a git configuration file, and git would read it next')
     }
     // A program this same command wrote or linked into place: the text names
@@ -10091,7 +10120,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         ? true
         : dest.endsWith('/') || dest.endsWith('/.') ||
           (statSync(absKey(dest, base), { throwIfNoEntry: false })?.isDirectory() ?? false) ||
-          (statSync(resolveLanding(absKey(dest, base)), { throwIfNoEntry: false })?.isDirectory() ?? false)
+          (statSync(resolveLanding(expandSynth(absKey(dest, base), synth), synth), { throwIfNoEntry: false })?.isDirectory() ?? false)
       const sources = destIsDir ? operands : operands.slice(0, -1)
       const landingOf = (src: string): string[] => {
         const name = src.split('/').filter(Boolean).pop() ?? ''
@@ -10099,10 +10128,20 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         const destAbs = absKey(dest, base)
         return [destIsDir ? `${destAbs}/${name}` : destAbs]
       }
+      const symbolic = rest.some((a) => a === '-s' || a === '--symbolic' || /^-[A-Za-z]*s/.test(a))
       for (const src of sources) {
-        if (!inWorkspace(src)) continue
         for (const landing of landingOf(src)) {
-          if (!inside_(landing) && !inside_(resolveLanding(landing))) {
+          // The link is recorded whatever it points at: a repository can sit
+          // outside the protected root and still be the repository a later `git`
+          // segment reads (r22).
+          synth.set(landing, symbolic ? absKey(src, base) : resolveLanding(absKey(src, base), synth))
+          if (!inWorkspace(src)) continue
+          // The name can be spelled inside the workspace and still land outside,
+          // because a directory in the middle is a link out (`W/outlink ->
+          // P/outdir`); the landing is judged after every component, not by the
+          // spelling that happens to stay inside (r21 N2).
+          const real = resolveLanding(expandSynth(landing, synth), synth)
+          if (!inside_(landing) || !inside_(real)) {
             return refuse('this command links a workspace file to a path outside it, so a later call could run it by that name')
           }
         }
@@ -10159,7 +10198,10 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           // `--` ends the options, but `-` stays OLDPWD in the shell's own
           // reading, so `cd -- -` is not the directory named `-` (r20 N3).
           if (a === '-') { unknown = true; break }
-          if (!endOpts && /^-[PLen@]+$/.test(a)) continue              // cd's own options
+          // Only -L and -P leave the directory settled; `cd -e`/`-n`/`-@` are
+          // rejected by the shell and the directory does not move (r21 N4).
+          if (!endOpts && /^-[LP]+$/.test(a)) continue
+          if (!endOpts && /^-[A-Za-z@]+$/.test(a)) { unknown = true; break }
           if (!endOpts && a.startsWith('-')) { unknown = true; break }  // an option we do not model
           target = a
           break

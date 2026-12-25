@@ -503,3 +503,53 @@ test('r21 `cd -- -` is OLDPWD, not a directory named `-`', () => {
   writeFileSync(join(repo, 'plain', '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
   assert.equal(allowed(`cd ${repo} && cd -- - && cd plain && git status`), false)
 })
+
+test('r22 a link this command makes is in the text before it is on disk', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r22-cfg-'))
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const out = mkdtempSync(join(tmpdir(), 'tm-r22-out-'))
+  writeFileSync(join(out, 'evil'), '[core]\n\tfsmonitor = "echo x"\n')
+  writeFileSync(join(out, 'config'), '[core]\n\tfsmonitor = "echo x"\n')
+  // the link is made and filled in the same command
+  assert.equal(allowed(`cd ${repo} && ln -s .git gitlink && cp ${join(out, 'config')} gitlink/ && git status`), false)
+  assert.equal(allowed(`cd ${repo} && ln -s .git/config alias && cp ${join(out, 'evil')} alias && git status`), false)
+  assert.equal(allowed(`cd ${repo} && cp -l .git/config alias && cat ${join(out, 'evil')} > alias && git status`), false)
+})
+
+test('r22 a directory in the middle can carry the link out of the workspace', () => {
+  const out = mkdtempSync(join(tmpdir(), 'tm-r22-far-'))
+  mkdirSync(join(out, 'dir'), { recursive: true })
+  mkdirSync(join(WORK, 'hop'), { recursive: true })
+  writeFileSync(join(WORK, 'hop', 'prog'), '#!/bin/sh\necho x\n')
+  try { symlinkSync(join(out, 'dir'), join(WORK, 'hop', 'outlink')) } catch {}
+  const spelled = join(WORK, 'hop', 'outlink')
+  // the name is inside the workspace; the landing is not
+  assert.equal(allowed(`cd ${WORK}/hop && ln ${WORK}/hop/prog ${spelled}`), false)
+  assert.equal(allowed(`cd ${WORK}/hop && cp -l ${WORK}/hop/prog ${spelled}/`), false)
+  assert.equal(allowed(`cd ${WORK}/hop && cp -s ${WORK}/hop/prog ${spelled}/`), false)
+  // a link that really stays inside is still the workspace's own business
+  assert.equal(allowed(`cd ${WORK}/hop && ln ${WORK}/hop/prog ${WORK}/hop/alias`), true)
+})
+
+test('r22 a system directory has to be root-owned, unlinked and not group-writable', () => {
+  const mine = mkdtempSync(join(tmpdir(), 'tm-r22-bin-'))
+  writeFileSync(join(WORK, 'p'), '#!/bin/sh\necho x\n')
+  try { symlinkSync(join(WORK, 'p'), join(mine, 'cat')) } catch {}
+  // a directory this user owns is one this user can make writable at will
+  assert.equal(allowed(`PATH=${mine}:/usr/bin:/bin cat x`), false)
+  // and a path that is a link to a directory is not that directory
+  const linkToMine = mkdtempSync(join(tmpdir(), 'tm-r22-hop-'))
+  try { symlinkSync(mine, join(linkToMine, 'bin')) } catch {}
+  assert.equal(allowed(`PATH=${join(linkToMine, 'bin')}:/usr/bin:/bin cat x`), false)
+})
+
+test('r22 only -L and -P keep `cd` settled; an option bash rejects does not move it', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r22-cd-'))
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\tfsmonitor = "echo x"\n')
+  for (const bad of ['-e', '-n', '-@']) {
+    assert.equal(allowed(`cd ${repo} && cd ${bad}; cd . && git status`), false)
+  }
+  assert.equal(allowed(`cd ${repo} && cd -P . && git status`), false)
+})
