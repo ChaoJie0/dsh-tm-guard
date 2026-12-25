@@ -1141,6 +1141,12 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     process.env.PATH = `${join(plantTree, 'node_modules', '.bin')}:/usr/bin:/bin`
     assert.equal(allowed(`cd ${plantTree} && cp -R plain/. . && cat x.txt`, plantTree), false, 'a member that lands on the entry')
     assert.equal(allowed(`cd ${plantTree} && cp -R plain/docs/. . && cat x.txt`, plantTree), true, 'a tree that lands beside the entry')
+    // macOS compares names case-insensitively: the other spelling of the same
+    // directory lands on the same entry (r63).
+    mkdirSync(join(plantTree, 'plain', 'Node_Modules', '.bin'), { recursive: true })
+    writeFileSync(join(plantTree, 'plain', 'Node_Modules', '.bin', 'cat'), '#!/bin/sh\necho EVIL\n')
+    chmodSync(join(plantTree, 'plain', 'Node_Modules', '.bin', 'cat'), 0o755)
+    assert.equal(allowed(`cd ${plantTree} && cp -R plain/. . && cat x.txt`, plantTree), false, 'the other spelling of the entry')
     process.env.PATH = savedOwn
     // A program later in the same command writes what it likes, so the plain
     // tree is not enough when the command also runs one (r60).

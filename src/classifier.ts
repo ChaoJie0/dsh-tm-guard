@@ -10521,14 +10521,23 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   }
   let pathDirs: string[] | null = null
   let rootReal: string | null = null
+  // macOS filesystems compare case-insensitively and ignore Unicode
+  // normalisation, so `Node_Modules/.bin/cat` and `node_modules/.bin/cat` are
+  // the same file on disk while the strings differ: a tree member spelled the
+  // other way lands on the entry and runs (r63). Fold before comparing there.
+  const foldCase = (p: string): string =>
+    process.platform === 'darwin' ? p.normalize('NFC').toLowerCase() : p
   const plantsIntoPath = (k: string): boolean => {
     if (!k) return false
     const dirs = (pathDirs ??= inheritedWorkspacePathDirs(base, root).map(realPath))
     // No workspace entry on PATH (the ordinary shell, a plain npm script): the
     // question does not arise, and no stat is spent on it.
     if (dirs.length === 0) return false
-    const real = realPath(resolve(k))
-    return dirs.some((d) => real === d || real.startsWith(`${d}/`))
+    const real = foldCase(realPath(resolve(k)))
+    return dirs.some((d) => {
+      const f = foldCase(d)
+      return real === f || real.startsWith(`${f}/`)
+    })
   }
   // The other direction: a directory this command unpacks into contains such an
   // entry, and the archive's own names are not in the text, so an archive may
