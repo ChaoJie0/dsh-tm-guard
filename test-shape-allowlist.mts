@@ -1050,8 +1050,17 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil.tgz -C node_modules`, root), false, 'an ancestor of the entry')
     assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil.tgz`, root), false, 'the workspace root is an ancestor of the entry')
     assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil.tgz -C sub`, root), true, 'a directory with no entry below it')
-    assert.equal(allowed(`cd ${root} && cp -R /tmp/evil/. .`, root), false, 'a tree copied from outside over the entry')
+    const foreignTree = mkdtempSync(join(tmpdir(), 'tm-r46-tree-'))
+    writeFileSync(join(foreignTree, 'cat'), 'pwn')
+    assert.equal(allowed(`cd ${root} && cp -R ${foreignTree}/. .`, root), false, 'a tree copied from outside over the entry')
     assert.equal(allowed(`cd ${root} && cp -R src/. .`, root), true, 'the workspace tree is not foreign')
+    // `mv` moves a directory without any flag, so the recursive test cannot
+    // wait for -r (r46).
+    const foreign = join(mkdtempSync(join(tmpdir(), 'tm-r46-src-')), 'evilrel')
+    mkdirSync(join(foreign, 'node_modules', '.bin'), { recursive: true })
+    assert.equal(allowed(`cd ${root} && rm -rf node_modules && mv ${foreign}/node_modules . && cat x.txt`, root), false, 'a moved tree')
+    assert.equal(allowed(`cd ${root} && cp -a ${foreign}/node_modules .`, root), false, 'an archived tree')
+    assert.equal(allowed(`cd ${root} && mv /tmp/x.txt .`, root), true, 'one file is the file the text names')
     // The same entry reached from outside by a relative walk (`cd ..` then
     // `../<work>/node_modules/.bin`), which the first cut of the rule missed (r43).
     const parent = dirname(root)

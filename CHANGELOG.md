@@ -41,8 +41,9 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   found by running it. Every word of the segment is resolved against the directory the segment runs in, through the
   part of the path that exists, so `cd ..` then `-C ../<work>/node_modules/.bin` is refused too — the r44 review's
   traversal case. An archive or a foreign tree can carry names the text never spells (`tar -xzf evil.tgz` whose contents
-  include `node_modules/.bin/cat`, `cp -R /tmp/evil/. .`), so a directory that contains the entry is refused as well;
-  unpacking next to it (`-C sub`, `-C /tmp`) stays allowed. What remains is the inherited-PATH residual the README already states: an entry that pointed at a workspace
+  include `node_modules/.bin/cat`, `cp -R /tmp/evil/. .`, `mv /tmp/tree/node_modules .`), so a directory that contains
+  the entry is refused as well — `mv` counts as recursive without a flag and only a source that is really a directory
+  counts, so `mv /tmp/x.txt .` stays allowed; unpacking next to the entry (`-C sub`, `-C /tmp`) stays allowed too. What remains is the inherited-PATH residual the README already states: an entry that pointed at a workspace
   file before the command started is not scanned, and one tool call planting it for the next call to run is the same gap.
 - **A write of git's configuration is refused by the write, and every spelling of an extraction is a directory this
   command produced (L5-b r26).**  The twenty-fifth review closed every chain from r17 to r24 that it re-ran (26/26,

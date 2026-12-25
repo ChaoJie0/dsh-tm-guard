@@ -10757,12 +10757,21 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // `cp -R /tmp/evil/. .` copies names the text does not spell, the same way
     // an archive carries them: a tree copied from outside into a directory that
     // has a PATH entry below it is refused (r45).
-    const recursive = rest.some((a) => /^-[A-Za-z]*[rR]/.test(a) || a === '--recursive')
+    // `mv` moves a directory whole without any flag, and `cp -a` archives one;
+    // a recursive test that only looks for -r/-R misses both (r46).
+    const recursive = verb === 'mv' ||
+      rest.some((a) => /^-[A-Za-z]*[rRa]/.test(a) || a === '--recursive' || a === '--archive')
     const fromOutside = rest.some((a) => (a.startsWith('/') && !a.startsWith(root)) || a.startsWith('../'))
+    // Only a source that is really a directory can carry names of its own;
+    // `mv /tmp/x.txt .` moves the one file the text spells (r46).
+    const srcIsTree = rest.filter((a) => !a.startsWith("-")).slice(0, -1).some((a) => {
+      const st = statSync(absKey(a, base), { throwIfNoEntry: false })
+      return st ? st.isDirectory() : false
+    })
     for (const n of createdList) {
       const k = absKey(n, base)
       if (!k) continue
-      if (recursive && fromOutside && (verb === 'cp' || verb === 'mv' || verb === 'install') && unpacksOverPathEntry(k)) {
+      if (recursive && fromOutside && srcIsTree && (verb === 'cp' || verb === 'mv' || verb === 'install') && unpacksOverPathEntry(k)) {
         return refuse(`this command copies a tree from outside into ${k}, and a PATH entry inside the workspace is below it, so the copy may bring a program there`)
       }
       if (plantsIntoPath(k)) {
