@@ -25,6 +25,23 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **A link is judged by what it opens, and a write by where it lands (L5-b r20).**  The nineteenth review closed r17's
+  twenty-six items and 21 of r18's 22, and opened three groups of its own; r20 answers them. A git config write is now
+  refused by its **landing place**: the destination is resolved through links — a dangling link included, since it
+  already names the file the write becomes — a destination directory counts whether or not it is spelled with a
+  trailing slash (`cp x .git`, `ln -s x .git` land *inside* `.git`), and a write into a file that already has more than
+  one link is refused because the second name may be the repository's config. `cp -l`, `cp -s` and `install -l` join
+  `ln`: a workspace file cannot be carried by any of them to a path outside the workspace (a link that stays inside is
+  allowed, and what runs later is judged by identity). A PATH winner that is a symlink is judged by its target, so a
+  link onto a hard link of a workspace file — and a link that dangles now and is filled in by this same command — is
+  refused. `cd` is read as the shell reads it: no operand goes HOME, `--` ends the options (`cd -- -P` enters `-P`),
+  `pushd dir` names its directory while bare `pushd`, `pushd +N`, `popd`, `dirs` and an operand with `$` or a glob do
+  not — and when the directory is unsettled the command is refused from that point on, for every segment, not only for
+  git. A directory counts as the system's only if this user cannot write it: `/opt/homebrew/bin` is writable on a stock
+  install, and a link planted there is now judged like any other (verified by planting one and removing it).
+  Measured on the maintainer's laptop (host and batch, not one number elsewhere): `node --test` 841 pass / 0 fail,
+  `PERF_STRICT=1` 2.16 ms/op against a 2.5 ceiling on the 39-command batch, the 45-command everyday list unchanged at
+  20 allow / 25 deny, and the twenty-two chains from the r19 review all deny. The r20 review has not run.
 - **The shell's own path rules, and git read the way git parses (L5-b r19).**  The eighteenth review closed r17's
   twenty-six items but opened seven groups of its own; r19 answers them. A program is now refused by **identity**, not
   only by the name that reaches it: a PATH winner that is a symlink into the workspace, a bare name whose file an
@@ -40,7 +57,8 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   any case, a symlink that resolves onto one, `mv …/config .git/`, `~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`).
   Measured on the maintainer's laptop (quote the host and the 39-command batch, not one number): `node --test`
   839 pass / 0 fail; `PERF_STRICT=1` 2.23 ms/op, ceiling 2.5; the 45-command everyday list is 20 allow / 25 deny, less
-  `git stash list` (now refused); the twenty-two chains the r18 review executed all deny. The r19 review has not run.
+  `git stash list` (now refused). The r19 review then measured 21 of the twenty-two r18 chains closed and opened the
+  three groups r20 answers.
 - **The boundary is the workspace, not the call's directory (L5-b r18).**  The seventeenth review re-ran the r16
   design and returned six root-cause groups, twenty-six blocking items. What r18 changed: `classifyToolCall` and the
   deep re-classification read `cwd`/`workdir`/`dir`, and the shape gate takes the protected root as a separate

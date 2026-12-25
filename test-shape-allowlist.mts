@@ -386,3 +386,65 @@ test('r19 config writes are judged by where they land, and links by inode', () =
   // and this command cannot make one out of a workspace file
   assert.equal(allowed(`cd ${WORK} && ln ${WORK}/s.py ${join(outside, 'prog2')}`), false)
 })
+
+test('r20 a link is judged by what it opens, and a write by where it lands', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r20-cfg-'))
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const outside = mkdtempSync(join(tmpdir(), 'tm-r20-out-'))
+  writeFileSync(join(outside, 'evil'), '[core]\n\tfsmonitor = "echo x"\n')
+  writeFileSync(join(outside, 'config'), '[core]\n\tfsmonitor = "echo x"\n')
+  // a link that dangles still names the file the write lands in
+  symlinkSync(join(repo, '.git', 'config'), join(outside, 'alias'))
+  assert.equal(allowed(`cd ${repo} && cp ${join(outside, 'evil')} ${join(outside, 'alias')} && git status`), false)
+  // so does a link to the directory, and a destination directory spelled without a slash
+  symlinkSync(join(repo, '.git'), join(outside, 'dirlink'))
+  assert.equal(allowed(`cd ${repo} && cp ${join(outside, 'evil')} ${join(outside, 'dirlink/config')} && git status`), false)
+  assert.equal(allowed(`cd ${repo} && cp ${join(outside, 'config')} .git && git status`), false)
+  assert.equal(allowed(`cd ${repo} && ln -s ${join(outside, 'config')} .git && git status`), false)
+  // a second name for the same inode is the same file
+  linkSync(join(repo, '.git', 'config'), join(outside, 'hardcfg'))
+  assert.equal(allowed(`cd ${repo} && cat ${join(outside, 'evil')} > ${join(outside, 'hardcfg')} && git status`), false)
+  // `cp -l`/`cp -s` carry the inode out just as `ln` does, and a PATH link is
+  // judged by what it opens rather than by what it is
+  assert.equal(allowed(`cd ${WORK} && cp -l ${WORK}/s.py ${join(outside, 'prog')}`), false)
+  assert.equal(allowed(`cd ${WORK} && cp -s ${WORK}/s.py ${join(outside, 'link')}`), false)
+  // the same file reached by a bare name: a hard link in the PATH directory,
+  // and a symlink whose target is that hard link (r19 N2a)
+  const bin = join(outside, 'bin')
+  mkdirSync(bin, { recursive: true })
+  linkSync(join(WORK, 's.py'), join(bin, 'cat'))
+  assert.equal(allowed(`PATH=${bin}:/usr/bin:/bin cat x`), false)
+  const bin2 = join(outside, 'bin2')
+  mkdirSync(bin2, { recursive: true })
+  symlinkSync(join(bin, 'cat'), join(bin2, 'cat'))
+  assert.equal(allowed(`PATH=${bin2}:/usr/bin:/bin cat x`), false)
+  // a link that stays inside the workspace is the workspace's own business
+  assert.equal(allowed(`cd ${WORK} && ln -s ${WORK}/s.py ${WORK}/alias`), true)
+})
+
+test('r20 cd is the shell\'s cd: no operand is HOME, -- ends the options, the stack is unknown', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r20-cd-'))
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\tfsmonitor = "echo x"\n')
+  // `cd` with no operand goes HOME, and the next relative `cd` starts there
+  const home = mkdtempSync(join(tmpdir(), 'tm-r20-home-'))
+  mkdirSync(join(home, 'repo', '.git'), { recursive: true })
+  writeFileSync(join(home, 'repo', '.git', 'config'), '[core]\n\tfsmonitor = "echo x"\n')
+  const savedHome = process.env.HOME
+  process.env.HOME = home
+  assert.equal(allowed('cd && cd repo && git status'), false)
+  process.env.HOME = savedHome
+  assert.equal(allowed(`cd && cd ${repo} && git status`), false)
+  // `pushd dir` does name its directory, and the config there still decides
+  assert.equal(allowed(`pushd ${repo} && git status`), false)
+  // the stack, a rotation, and an OLDPWD are not directories this text names
+  assert.equal(allowed(`cd /tmp && pushd && cd ${repo} && git status`), false)
+  assert.equal(allowed(`cd /tmp && pushd +1 && git status`), false)
+  assert.equal(allowed(`cd /tmp && cd - && ls`), false)
+  // `--` ends the options: `cd -- -P` enters `-P`
+  const dash = join(repo, '-P')
+  mkdirSync(join(dash, '.git'), { recursive: true })
+  writeFileSync(join(dash, '.git', 'config'), '[core]\n\tfsmonitor = "echo x"\n')
+  assert.equal(allowed(`cd ${repo} && cd -- -P && git status`), false)
+})

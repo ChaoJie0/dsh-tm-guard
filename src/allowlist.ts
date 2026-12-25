@@ -14,7 +14,7 @@
  * member lists — is refused structurally rather than enumerated.
  */
 
-import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants as fsConstants, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
 export interface ShapeVerdict {
@@ -426,6 +426,22 @@ export const SYSTEM_PATH_DIRS = new Set([
   '/usr/local/sbin', '/opt/homebrew/sbin',
 ])
 
+/**
+ * Conventions, not privileges: a name here is trusted only while the directory
+ * is not writable by this user. `/opt/homebrew/bin` is owned by the account on
+ * a stock install, so the name alone proves nothing (r19 §3.1); a directory the
+ * agent can write needs the same identity checks as any other (r20).
+ */
+function trustedSystemDir(dir: string): boolean {
+  if (!SYSTEM_PATH_DIRS.has(dir)) return false
+  try {
+    accessSync(dir, fsConstants.W_OK)
+    return false
+  } catch {
+    return true
+  }
+}
+
 function workspaceProgram(
   word: string,
   base: string,
@@ -464,8 +480,17 @@ function workspaceProgram(
     // The winner is judged by the file it is, not by the directory it sits in.
     // A system directory needs no resolving: the agent cannot write there, so
     // its program cannot be a link the agent planted into the workspace.
-    if (SYSTEM_PATH_DIRS.has(dir)) return null
-    if (st.isSymbolicLink() && inside(dirResolved(cand).toLowerCase(), rootReal)) return cand
+    if (trustedSystemDir(dir)) return null
+    if (st.isSymbolicLink()) {
+      // The link is judged by what it opens, not by what it is: a symlink onto a
+      // hard link of a workspace file opens the workspace's inode (r19 N2a), and
+      // one that dangles now may be filled in by this same command (r19 N2b).
+      if (inside(dirResolved(cand).toLowerCase(), rootReal)) return cand
+      const target = statSync(cand, { throwIfNoEntry: false })
+      if (!target) return cand
+      if (target.isFile() && target.nlink > 1) return cand
+      return null
+    }
     // A link count above one means another name for the same inode exists, and
     // that name may be a workspace file (r18 N5c).
     if (st.isFile() && st.nlink > 1) return cand
