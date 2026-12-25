@@ -5,7 +5,7 @@
 // ordinary work must still pass, now that the list is the default.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { classifyBashCommand, classifyToolCall, decide } from './src/classifier.ts'
@@ -594,4 +594,41 @@ test('r23 `cd` needs a directory that exists or that this command made', () => {
   // `~+` is $PWD, which the gate is tracking, so it stays settled
   assert.equal(allowed(`cd ${base} && cd ~+ && cd . && ls`), true)
   assert.equal(allowed(`cd ${base} && cd ~+/sub && cd . && ls`), false)
+})
+
+
+test('r24 git refuses a directory this command produced', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r24-prod-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\tfsmonitor = "echo x"\n')
+  writeFileSync(join(repo, 'f.txt'), 'x\n')
+  assert.equal(allowed(`cd ${base} && ln -s ${repo} link && cd link && git status`), false)
+  assert.equal(allowed(`cd ${base} && cp -r repo copied && cd copied && git status`), false)
+  assert.equal(allowed(`cd ${base} && mv repo moved && cd moved && git status`), false)
+  mkdirSync(join(base, 'clean', '.git'), { recursive: true })
+  writeFileSync(join(base, 'clean', '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  assert.equal(allowed(`cd ${base}/clean && git status`), true)
+})
+
+test('r24 a record follows a directory rename, a removal clears it, and a link into a link is judged by its parent', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r24-life-'))
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const evil = join(WORK, 'evilcfg-life')
+  writeFileSync(evil, '[core]\n\tfsmonitor = "echo x"\n')
+  assert.equal(allowed(`cd ${repo} && mkdir d && ln -s ${repo}/.git d/link && mv d d2 && cp ${evil} d2/link/config && git status`), false)
+  assert.equal(allowed(`cd ${repo} && ln -s .git tmp && rm tmp && ln -s .git/config tmp && cp ${evil} tmp && git status`), false)
+  assert.equal(allowed(`cd ${repo} && ln -s .git tmp && ln -sf ${evil} tmp && git status`), false)
+})
+
+test('r24 a path the kernel cannot resolve is a deny, whatever the errno', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r24-err-'))
+  const long = 'a'.repeat(300)
+  assert.equal(allowed(`cd ${base}/${long} && pwd`), false)
+  mkdirSync(join(base, 'noexec', 'sub'), { recursive: true })
+  chmodSync(join(base, 'noexec'), 0o000)
+  try { assert.equal(allowed(`cd ${base}/noexec/sub && pwd`), false) } finally {
+    chmodSync(join(base, 'noexec'), 0o755)
+  }
 })

@@ -9731,7 +9731,7 @@ export function classifyBashCommand(
       // that is not a directory) is not one this gate can judge, and an
       // uncaught throw is neither an allow nor a deny (r22 N1). It is a deny.
       const code = (err as NodeJS.ErrnoException)?.code ?? ''
-      if (code === 'ELOOP' || code === 'ENOTDIR' || code === 'EMLINK') {
+      if (/^E[A-Z]+$/.test(code)) {
         return {
           category: 'unknown',
           reason: `a path in this command cannot be resolved (${code}), so it is refused (shape allow-list)`,
@@ -9861,7 +9861,7 @@ const UNRESOLVED_CHAIN = '/unresolved-link-chain'
 
 function expandSynth(abs: string, synth: Map<string, string>): string {
   let cur = abs
-  for (let round = 0; round < 256; round++) {
+  for (let round = 0; round < 1024; round++) {
     const parts = cur.split('/').filter((_, i) => i > 0)
     let acc = ''
     let out = cur
@@ -9882,7 +9882,7 @@ function expandSynth(abs: string, synth: Map<string, string>): string {
 /** Walk the lexical link chain: a dangling link still names a landing place. */
 function resolveLinksLexical(abs: string): string {
   let cur = abs
-  for (let depth = 0; depth < 16; depth++) {
+  for (let depth = 0; depth < 1024; depth++) {
     const st = lstatSync(cur, { throwIfNoEntry: false })
     if (!st || !st.isSymbolicLink()) return cur
     let target: string
@@ -9944,6 +9944,11 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // invisible to it; the text itself still names both halves (r15 RC2).
   const createdExec = new Set<string>()
   const createdAny = new Set<string>()
+  // Directories this command makes, as opposed to every name it creates: `ln`
+  // and `cp` also record their destination, and reading that back as "a
+  // directory that exists" made the destination of a link look like a parent
+  // (r24: `ln -s config .git/alias` was recorded as `.git/alias/config`).
+  const madeDirs = new Set<string>()
   const createdLink = new Set<string>()
   // Names this command links into place, with their targets, so a later segment
   // is judged by what the link will open rather than by a name that is not on
@@ -10059,6 +10064,13 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     if (verb === 'git' && !baseKnown) {
       return refuse('the directory this git command runs in is not settled by the text, so the repository it would read cannot be checked')
     }
+    if (verb === 'git') {
+      const baseLanding = resolveLanding(base, synth)
+      if ([...createdAny].some((k) => base === k || base.startsWith(`${k}/`) ||
+        baseLanding === k || baseLanding.startsWith(`${k}/`))) {
+        return refuse('the directory this git command runs in was produced by this command, so the repository it would read is not settled')
+      }
+    }
     if (verb === 'git' && [...createdAny].some((k) => isGitConfigPath(k, '/', synth))) {
       return refuse('this command writes a git configuration file, and git would read it next')
     }
@@ -10106,6 +10118,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       const k = absKey(n, base)
       if (!k) continue
       createdAny.add(k)
+      if (verb === 'mkdir') madeDirs.add(k)
       const nst = statSync(k, { throwIfNoEntry: false })
       if (nst && nst.isFile() && nst.nlink > 1) {
         return refuse(`${n} has more than one link, so the file this command writes may be a repository or workspace file under another name`)
@@ -10113,20 +10126,41 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       if (verb === 'ln' && !rest.some((a) => a === '-s' || a === '--symbolic' || /^-[A-Za-z]*s/.test(a))) createdLink.add(k)
       if (verb === 'cp' || verb === 'mv' || verb === 'install') createdExec.add(k)
     }
+    // A name this command removes is no longer the link it recorded: keeping
+    // the record lets a later write read a stale target (r23 N1c).
+    if (verb === 'rm' || verb === 'unlink') {
+      for (const a of rest.filter((x) => x !== '--' && !x.startsWith('-'))) {
+        const k = absKey(a, base)
+        for (const key of [...synth.keys()]) {
+          if (key === k || key.startsWith(`${k}/`)) synth.delete(key)
+        }
+        createdAny.delete(k)
+        createdLink.delete(k)
+      }
+    }
     // A rename moves the link, and the mapping has to move with it: after
     // `ln -s .git tmpalias && mv tmpalias alias`, `alias/config` is the config
-    // (r22 N1).
+    // (r22 N1). A directory rename moves everything recorded under it (r23 N1a).
     if (verb === 'mv') {
       const ops = rest.filter((a) => a !== '--' && !a.startsWith('-'))
       if (ops.length >= 2) {
         const destAbs = absKey(ops[ops.length - 1], base)
-        const destDir = statSync(resolveLanding(expandSynth(destAbs, synth), synth), { throwIfNoEntry: false })?.isDirectory() ?? false
+        const destDir = ops[ops.length - 1].endsWith('/') ||
+          (statSync(resolveLanding(expandSynth(destAbs, synth), synth), { throwIfNoEntry: false })?.isDirectory() ?? false) ||
+          madeDirs.has(destAbs)
         for (const src of ops.slice(0, -1)) {
           const srcAbs = absKey(src, base)
+          const movedTo = destDir ? `${destAbs}/${srcAbs.split('/').pop() ?? ''}` : destAbs
           const target = synth.get(srcAbs) ?? resolveLanding(srcAbs, synth)
-          if (target !== srcAbs) {
+          if (target !== srcAbs && target !== srcAbs) {
             synth.delete(srcAbs)
-            synth.set(destDir ? `${destAbs}/${srcAbs.split('/').pop() ?? ''}` : destAbs, target)
+            synth.set(movedTo, target)
+          }
+          for (const key of [...synth.keys()]) {
+            if (!key.startsWith(`${srcAbs}/`)) continue
+            const v = synth.get(key) as string
+            synth.delete(key)
+            synth.set(`${movedTo}${key.slice(srcAbs.length)}`, v)
           }
         }
       }
@@ -10160,7 +10194,8 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         ? true
         : dest.endsWith('/') || dest.endsWith('/.') ||
           (statSync(absKey(dest, base), { throwIfNoEntry: false })?.isDirectory() ?? false) ||
-          (statSync(resolveLanding(expandSynth(absKey(dest, base), synth), synth), { throwIfNoEntry: false })?.isDirectory() ?? false)
+          (statSync(resolveLanding(expandSynth(absKey(dest, base), synth), synth), { throwIfNoEntry: false })?.isDirectory() ?? false) ||
+          madeDirs.has(absKey(dest, base))
       const sources = destIsDir ? operands : operands.slice(0, -1)
       const landingOf = (src: string): string[] => {
         const name = src.split('/').filter(Boolean).pop() ?? ''
@@ -10178,9 +10213,17 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           // text relative to the link's own directory: `ln -s config .git/alias`
           // names `.git/config`, not `<cwd>/config` (r22 N1).
           const linkDir = landing.slice(0, landing.lastIndexOf('/')) || '/'
-          synth.set(landing, symbolic
+          const linkTarget = symbolic
             ? (src.startsWith('/') ? stripPrivate(collapseDotDot(src)) : stripPrivate(collapseDotDot(`${linkDir}/${src}`)))
-            : resolveLanding(absKey(src, base), synth))
+            : resolveLanding(absKey(src, base), synth)
+          synth.set(landing, linkTarget)
+          // The name may sit inside a directory that is itself a link this
+          // command made (`tmp -> .git`, then `ln -sf x tmp`): the kernel then
+          // writes `.git/x`, so that name is recorded too (r23 N1d/N1e).
+          const parentReal = resolveLanding(linkDir, synth)
+          if (parentReal !== linkDir) {
+            synth.set(`${parentReal.replace(/\/+$/, '')}/${landing.split('/').pop() ?? ''}`, linkTarget)
+          }
           if (!inWorkspace(src)) continue
           // The name can be spelled inside the workspace and still land outside,
           // because a directory in the middle is a link out (`W/outlink ->

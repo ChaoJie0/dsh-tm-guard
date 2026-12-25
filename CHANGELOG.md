@@ -25,6 +25,19 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **A record follows the filesystem, and a repository this command produced is not read (L5-b r24).**  The twenty-third
+  review closed every earlier chain (r17 26/26, r18 22/22, r19 12/12, r20 10/10, r21 14/14, r22 7/7 plus the 140-link
+  observation) and opened three groups; r24 answers all three. The link record now follows a directory rename
+  (`mv d d2` carries `d/link`), is cleared by `rm`, and resolves a write through a link that names a directory
+  (`ln -s .git tmp && ln -sf x tmp` writes `.git/x`), which the previous round recorded under the link's own name. A
+  directory this same command produced — a link to a repository, a `cp -r` copy, a `tar -x` extraction, a renamed
+  repository — no longer has its config read by a following `git`: `git status` after `cd` into it is refused, because
+  the config that would run is not the one on disk at classification time. Every errno the kernel reports for a path the
+  gate must follow is a deny, not an uncaught throw (the previous round covered `ELOOP`/`ENOTDIR`/`EMLINK` and still threw
+  `ENAMETOOLONG` and `EACCES`). The substitution and landing walks are bounded at 1024 hops, so 255-, 256- and 257-link
+  chains deny alike. Measured on the maintainer's laptop: `node --test` 851 pass / 0 fail, `PERF_STRICT=1` 2.28 ms/op
+  against a 2.5 ceiling, the 45-command everyday list unchanged at 20 allow / 25 deny, and the twelve chains from the r23
+  review all deny. The r24 review has not run.
 - **A link names what it opens, a rename does not move it, and a path the kernel refuses is a deny (L5-b r23).**  The
   twenty-second review closed every earlier chain (r17 26/26, r18 22/22, r19 12/12, r20 10/10, r21 14/14) and opened two
   groups; r23 answers both. A link the same command makes now resolves its target against the **link's own directory**, so
@@ -35,8 +48,10 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `cd` also has to reach a directory that exists or that this same command created, so `cd missing; cd .; git status` no
   longer runs git in the wrong base; `~+` is `$PWD` and stays settled, `~-` and `~+/x` are refused. Measured on the
   maintainer's laptop: `node --test` 851 pass / 0 fail, `PERF_STRICT=1` 2.23 ms/op against a 2.5 ceiling, the 45-command
-  everyday list unchanged at 20 allow / 25 deny, and the twelve chains from the r22 review all deny. The r23 review has
-  not run.
+  everyday list unchanged at 20 allow / 25 deny, and the seven chains from the r22 review plus its 140-link observation
+  all deny. The r23 review has not run. These are the maintainer's numbers on a macOS laptop with a 25-entry PATH; a
+  sandbox with a shorter PATH differs (the reviewer measured 1.303 ms/op and 41 `/Users/Shared` `EPERM` failures in the
+  same 851 tests).
 - **A link is known before it is on disk, and trust in a system directory needs root (L5-b r22).**  The twenty-first
   review closed every earlier chain (r17 26/26, r18 22/22, r19 12/12, r20 10/10) and opened four groups; r22 answers all
   fourteen. A link the same command makes is now substituted from the text, so `ln -s .git gitlink && cp … gitlink/`,
