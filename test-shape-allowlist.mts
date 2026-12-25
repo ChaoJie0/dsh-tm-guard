@@ -109,3 +109,23 @@ test('r14 legacy mode restores the pre-r14 gate', () => {
     delete process.env.TM_GUARD_MODE
   }
 })
+
+test('r14.1 shapes found by the review are refused', () => {
+  // F2/F3-adjacent: execution options and hooks are not a read shape.
+  assert.equal(allowed(`git rebase --exec "sh ./hook.sh" HEAD~1`), false)
+  assert.equal(allowed(`git rebase -x "sh ./hook.sh" HEAD~1`), false)
+  // F4: package lifecycle runs on `version`.
+  assert.equal(allowed(`npm version 2.0.0`), false)
+  assert.equal(allowed(`pnpm version 2.0.0`), false)
+  // F5/F6: node entry points that execute files the text does not name.
+  assert.equal(allowed(`node --run build`), false)
+  assert.equal(allowed(`node --test "test/*.mjs"`), false)
+  // F7: zsh always sources ~/.zshenv.
+  assert.equal(allowed(`zsh ${WORK}/ok.py`), false)
+  // F8/F9: debugger and late directory changes.
+  assert.equal(allowed(`perl -d ${WORK}/ok.py`), false)
+  assert.equal(allowed(`ruby -C ${WORK} ${WORK}/ok.py`), false)
+  // F10/F11: long option values that name a program or a directory.
+  assert.equal(allowed(`tar --directory=${WORK} -cf out.tar .`), false)
+  assert.equal(allowed(`sort --compress-program=sh ${WORK}/ok.py`), false)
+})

@@ -38,7 +38,8 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   allow-list without `-c`/`--exec-path`; `find` without an action is allowed, `sed`/`awk` only with an inline program
   whose text cannot read or write (`r`/`w`/`e`/`getline`/`system`/`ARGV`/`ENVIRON`).
   Cost, stated plainly: this raises false denies by design.  `python3 -m pytest`, `npx tsc`, `npm test`, `make`,
-  `bash -lc`, `pytest` and every other "the program is not in the command" form now ask a human.  On a 46-command
+  `bash -lc`, `pytest` and every other "the program is not in the command" form are now plain denials
+  (`decide()` returns deny, not an approval prompt).  On a 46-command
   everyday set, 13 were refused, all of them forms whose payload lives outside the command text.
 - **Programs that live in a file, a variable or a manifest (L5-b r13).**  The twelfth review read the fixture through
   twelve root-cause groups and every one was the same shape: the command names a *container*, not the payload.  r13

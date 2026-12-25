@@ -51,7 +51,7 @@ const GIT_SUBCOMMANDS = new Set([
 const PACKAGE_VERBS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
 const PACKAGE_SUBCOMMANDS = new Set([
   'install', 'i', 'ci', 'ls', 'list', 'add', 'remove', 'rm', 'uninstall',
-  'outdated', 'audit', 'view', 'info', '--version', '-v', 'version',
+  'outdated', 'audit', 'view', 'info', '--version', '-v',
 ])
 
 const INTERPRETERS = new Set([
@@ -62,13 +62,17 @@ const INTERPRETERS = new Set([
 /** Interpreter flags that carry or fetch a program: never on the list. */
 const CODE_FLAG = /^(?:-[A-Za-z]*[ceEpmrIW]|--eval|--print|--require|--import|--module|--loader|--inspect|--interactive)/
 
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
+const SHELLS = new Set(['bash', 'sh', 'dash', 'ksh'])
+
+/** Shells refused outright: they source a startup file the text cannot name. */
+const REFUSED_SHELLS = new Set(['zsh'])
 
 /** Compressors and archivers: only explicit single-file forms. */
 const ARCHIVE_VERBS = new Set(['tar', 'cpio', 'zip', 'unzip', 'gzip', 'gunzip', 'zstd', 'bzip2', 'xz', '7z'])
 const ARCHIVE_LIST_FLAGS = [
   /^-T$/, /^--files-from/, /^-@$/, /^-[A-Za-z]*@/, /^-o$/, /^--create$/, /^-[A-Za-z]*[rR]$/,
   /^--use-compress-program/, /^--to-command/, /^-I$|^--newer/, /^--rsh-command/,
+  /^--directory(?:=|$)/, /^--files-from(?:=|$)/,
 ]
 
 function hasFlag(args: string[], ...names: string[]): boolean {
@@ -111,6 +115,9 @@ function checkRead(verb: string, args: string[]): ShapeVerdict {
     if (hasFlag(args, '-o', '--output', '-i', '--in-place')) {
       return deny(`${verb} writes through a flag; the target is not part of the read shape`)
     }
+    if (verb === 'sort' && hasFlag(args, '--compress-program', '--random-source')) {
+      return deny('sort spawns a program named by a flag')
+    }
     if (verb === 'jq' && hasFlag(args, '-f', '--from-file')) return deny('jq -f runs a filter file')
     if (verb === 'yq' && hasFlag(args, '-e', '--expression')) return deny('yq evaluates an expression from a file')
     return ALLOW
@@ -131,6 +138,24 @@ function checkInterpreter(verb: string, args: string[]): ShapeVerdict {
       return deny(`${verb} would read its program from stdin`)
     }
     if (/\.(?:pyc|pyo)$/i.test(a)) return deny(`${verb} runs compiled bytecode`)
+    if (verb === 'perl' && /^-[A-Za-z]*d/.test(a)) {
+      return deny('perl -d reads a debugger file (~/.perldb) the text does not name')
+    }
+    if (verb === 'perl' && /^-[A-Za-z]*M/.test(a)) {
+      return deny('perl -M loads a module the text does not name')
+    }
+    if (verb === 'ruby' && (a === '-C' || a.startsWith('-C') || a === '--chdir' || a.startsWith('--chdir='))) {
+      return deny('ruby -C changes directory after the script was resolved')
+    }
+    if (verb === 'node' || verb === 'nodejs') {
+      if (a === '--run' || a.startsWith('--run=') ) return deny('node --run executes a manifest script')
+      if (a === '--test' || a.startsWith('--test=') || /^-[A-Za-z]*t$/.test(a)) {
+        return deny('node --test executes test files the command text may not name')
+      }
+      if (a === '--import' || a === '--loader' || a === '--experimental-loader') {
+        return deny('node loads a module before the script')
+      }
+    }
   }
   if (verb === 'deno' || verb === 'bun') {
     // Sub-commands allowed: run / test with an explicit script file.
@@ -167,6 +192,9 @@ function checkGit(args: string[]): ShapeVerdict {
   }
   if (sub === 'remote' && !args.includes('-v') && !args.includes('--verbose')) {
     return deny('git remote without -v can rewrite the remote configuration')
+  }
+  if (sub === 'rebase' && args.some((a) => a === '--exec' || a.startsWith('--exec=') || /^-x/.test(a))) {
+    return deny('git rebase --exec runs a shell command after each commit')
   }
   if (sub === 'clean' && !args.some((a) => a === '-n' || a === '--dry-run')) {
     return deny('git clean deletes untracked files')
@@ -213,6 +241,9 @@ export function checkShape(verb: string, args: string[]): ShapeVerdict {
   if (READ_VERBS.has(verb)) return checkRead(verb, args)
   if (WRITE_VERBS.has(verb)) return ALLOW
   if (INTERPRETERS.has(verb)) return checkInterpreter(verb, args)
+  if (REFUSED_SHELLS.has(verb)) {
+    return deny(`${verb} sources a startup file (~/.zshenv) the command text does not name`)
+  }
   if (SHELLS.has(verb)) return checkShell(verb, args)
   if (verb === 'git') return checkGit(args)
   if (PACKAGE_VERBS.has(verb)) return checkPackage(verb, args)
