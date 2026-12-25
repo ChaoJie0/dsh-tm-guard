@@ -1129,6 +1129,11 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     writeFileSync(join(plainTree, 'node_modules', 'dist', 'index.js'), 'x\n')
     process.env.PATH = `${join(plainTree, 'node_modules', '.bin')}:/usr/bin:/bin`
     assert.equal(allowed(`cd ${plainTree} && cp -R node_modules/. .`, plainTree), true, 'a tree with no links')
+    // A program later in the same command writes what it likes, so the plain
+    // tree is not enough when the command also runs one (r60).
+    writeFileSync(join(plainTree, 'write.sh'), 'ln -sf /tmp/evil node_modules/.bin/cat\n')
+    assert.equal(allowed(`cd ${plainTree} && cp -R node_modules/. . && cat x.txt`, plainTree), true, 'a plain copy and a read')
+    assert.equal(allowed(`cd ${plainTree} && cp -R node_modules/. . && bash write.sh && cat x.txt`, plainTree), false, 'a program after the copy')
     process.env.PATH = savedOwn
     // A link whose target does not exist yet is filled in by whoever gets there
     // first; the same command can make it an outside link (r56).

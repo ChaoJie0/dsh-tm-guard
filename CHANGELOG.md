@@ -53,7 +53,7 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   carries any link at all (`src/node_modules/.bin/cat -> /tmp/evil` onto the entry, r51; a link whose target looks like the
   tree's own file is the same problem, because the same command can replace that target after the copy, r55–r59), or a file
   with more than one link (r54), or that a program
-  the same command ran may have written into (`bash grow.sh && cp -R src/. .`, where the script links the program in; r53). What remains is
+  the same command runs may have written into (before or after the copy, r53/r60) (`bash grow.sh && cp -R src/. .`, where the script links the program in; r53). What remains is
   the inherited-PATH residual the README already states: an entry that pointed at a workspace file before the command
   started is not scanned, and one tool call planting it for the next call to run is the same gap.
 - **A write of git's configuration is refused by the write, and every spelling of an extraction is a directory this

@@ -10551,6 +10551,27 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     'python', 'python3', 'python2', 'perl', 'ruby', 'php', 'osascript', 'pwsh',
   ])
   let ranProgram = false
+  // A program later in the same command writes what it likes too: `cp -R plain/. .`
+  // onto a PATH entry followed by `bash write.sh` that links an outside program
+  // there is one call (r60). For the copy-onto-an-entry rule the order does not
+  // matter, so the whole text is scanned for a program once.
+  const runsProgramAnywhere = shellSegments(rawCommand).some((seg) => {
+    const words = shellWords(seg).map((t) => cleanWord(t.text))
+    let i = 0
+    for (; i < words.length; i++) {
+      const w = words[i]
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) continue
+      if (SHAPE_PREFIX_WORDS.has(w)) {
+        while (i + 1 < words.length && /^-/.test(words[i + 1])) i++
+        continue
+      }
+      if (/^\d*[<>]/.test(w)) continue
+      break
+    }
+    const w = words[i]
+    if (!w) return false
+    return RUNS_CODE.has((w.split('/').pop() ?? '').toLowerCase())
+  })
   const madeDirs = new Set<string>()
   const createdLink = new Set<string>()
   // Names this command links into place, with their targets, so a later segment
@@ -10883,7 +10904,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           const r = realPath(c)
           return srcTrees.some((t) => r === t || r.startsWith(`${t}/`))
         })
-        if (fromOutside || grownHere || ranProgram || srcTrees.some(carriesLink)) {
+        if (fromOutside || grownHere || ranProgram || runsProgramAnywhere || srcTrees.some(carriesLink)) {
           return refuse(`this command copies a tree into ${k}, and a PATH entry inside the workspace is below it, so the copy may bring a program there`)
         }
       }
