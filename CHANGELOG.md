@@ -25,6 +25,18 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **An inherited `node_modules/.bin` no longer refuses every bare name (r42).**  The twenty-second review passed on
+  the documentation but the release gate did not: `npm run release:check` denied seven ordinary cases and `npm test`
+  failed 7 of 791. The cause was the PATH rule, not the tests. `npm run` prepends `<workspace>/node_modules/.bin` to
+  PATH, that directory is inside the protected workspace, and the gate refused a bare name on a workspace PATH entry
+  whether or not a file of that name existed there — so inside any npm script `cat`, `git`, `printf` and `git status`
+  were all `unknown`. The r17 reasoning (a file can appear before the segment runs) holds for a PATH the command text
+  assigns; for the inherited environment it denied the whole toolchain, including this package's own
+  `prepublishOnly` gate. Now: a PATH the text assigns keeps the strict rule (refused even when the file is absent); an
+  inherited PATH is the environment and is not scanned entry by entry (the residual already stated in the README), and
+  its workspace entries refuse a name only when the file is really there — which is also the shell's own rule. A file
+  planted in `node_modules/.bin` is still refused, and the TOCTOU window (one tool call creates it, the next one runs
+  it) is the inherited-PATH residual, now written down.
 - **A write of git's configuration is refused by the write, and every spelling of an extraction is a directory this
   command produced (L5-b r26).**  The twenty-fifth review closed every chain from r17 to r24 that it re-ran (26/26,
   22/22, 12/12, 10/10, 14/14, 7/7 plus the 140-link observation, 12/12, 8/8) and left two groups. First, writing a
@@ -127,8 +139,10 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   residual is unchanged and is the whole of it: a name a body computes from something that is not written in it.
   The r38 review wrote it as a hex list and as `sprintf("%c%c%c", …)`, both of which are numbers in the text and are
   folded now. What the residual covers is exactly this and nothing else: a value that is not in the command text at
-  all — an environment variable, a file, a decoded blob, a loop counter. Measured after that: `node --test` 874
-  pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.42 ms/op; the 45-command list unchanged at 20 allow / 25 deny.
+  all — an environment variable, a file, a decoded blob, a loop counter. Measured after that with the gate's own
+  command (`npm test`, which is what RELEASE.md L0 runs — a bare `node --test` discovers a different, larger file set
+  and is not the gate): 792 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.48 ms/op; the 45-command list
+  unchanged at 20 allow / 25 deny.
 - **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
   twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
   link, the removal, the throw) and only partly the fourth — extraction targets were registered but not every spelling

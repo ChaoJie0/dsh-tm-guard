@@ -1024,3 +1024,28 @@ test('r38 hex lists and sprintf are the same name', () => {
   spell('plain.sh', `python3 -c "print('digit')"`)
   assert.equal(allowed(`cd ${base} && sh plain.sh`), true)
 })
+
+test('r42 an inherited PATH entry in the workspace counts only when the file is there', () => {
+  // `npm run` prepends <root>/node_modules/.bin to PATH. That directory is
+  // inside the workspace, and before r42 every bare name was refused because a
+  // file could appear there — which denied `cat`, `git` and `echo` inside every
+  // npm script, `npm test` included.
+  const root = mkdtempSync(join(tmpdir(), 'tm-r42-path-'))
+  writeFileSync(join(root, 'x.txt'), 'x\n')
+  const bin = join(root, 'node_modules', '.bin')
+  mkdirSync(bin, { recursive: true })
+  const saved = process.env.PATH
+  try {
+    process.env.PATH = `${bin}:/usr/bin:/bin`
+    assert.equal(allowed('cat x.txt', root), true, 'empty entry does not win')
+    assert.equal(allowed('git status', root), true, 'git is not in the entry either')
+    writeFileSync(join(bin, 'cat'), '#!/bin/sh\necho pwn\n')
+    chmodSync(join(bin, 'cat'), 0o755)
+    assert.equal(allowed('cat x.txt', root), false, 'a file there is a workspace program')
+  } finally {
+    process.env.PATH = saved
+  }
+  // A PATH the command itself assigns keeps the stricter rule: the file can be
+  // created by the same command before the segment runs.
+  assert.equal(allowed(`cd ${root} && PATH=${bin} cat x.txt`, root), false)
+})

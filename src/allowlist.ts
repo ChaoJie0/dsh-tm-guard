@@ -492,11 +492,23 @@ function workspaceProgram(
   // per entry for every bare name cost 3.4 ms per batch (r17's trap). The
   // declared residual covers an inherited entry retargeted into the workspace,
   // so only a PATH the text assigns gets the entry-by-entry scan (r18 N5).
-  if (suspects.length === 0 && !pathAssigned) return null
+  if (!pathAssigned) {
+    // The inherited PATH is the environment, not the text, and it is not scanned
+    // entry by entry (r18 N5). Only the entries that sit inside the workspace are
+    // examined, and only for the name at hand: `npm run` prepends
+    // `node_modules/.bin`, which is a workspace directory, and refusing every
+    // bare name because a file *could* appear there denied `cat`, `git` and
+    // `echo` inside every npm script — `npm test` included (r42). The shell's
+    // rule holds: the entry wins only when the file is there.
+    for (const dir of suspects) {
+      if (lstatSync(join(dir, word), { throwIfNoEntry: false })) return join(dir, word)
+    }
+    return null
+  }
   const dirs = pathValue.split(':').map((d) => (d === '' ? resolve(base) : isAbsolute(d) ? d : resolve(base, d)))
-  // A suspect entry exists, so the search is the shell's, in PATH order — and a
-  // suspect entry refuses the name even when no such file exists *now*: a
-  // previous tool call can put it there, and what runs is then a workspace file
+  // A PATH the text assigns is judged by what it says, in PATH order, and a
+  // suspect entry refuses the name even when no such file exists *now*: the same
+  // command can put it there, and what runs is then a workspace file
   // (r17 A6–A14).
   for (const dir of dirs) {
     if (suspects.includes(dir)) return join(dir, word)
