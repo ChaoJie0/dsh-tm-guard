@@ -2,6 +2,10 @@
 // dsh passes exec = { name, arguments, callId, ... } — NOT { tool, args, input }.
 // This replicates exactly the extraction + classification the hook performs.
 import { classifyToolCall, decide, isTempPath, hasArchiveExecSink } from './src/classifier.ts'
+// Legacy-gate suite (see test-classifier-edge.mts): pins pre-r14 categories and
+// literal-path outcomes. The r14 shape allow-list has its own suite.
+process.env.TM_GUARD_MODE = 'legacy'
+
 
 let pass = 0
 let fail = 0

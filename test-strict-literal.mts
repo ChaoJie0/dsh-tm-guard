@@ -7,6 +7,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { classifyBashCommand, decide } from './src/classifier.ts'
+// Legacy-gate suite (see test-classifier-edge.mts): pins the literal-path rules.
+// The r14 shape allow-list is covered by test-shape-allowlist.mts.
+process.env.TM_GUARD_MODE = 'legacy'
+
 
 const DENY = ['/home/tester/.ssh', '/home/tester/.aws', '/home/tester/.npmrc', '/home/tester/.config']
 const verdict = (c: string) => decide(classifyBashCommand(c, DENY), true)

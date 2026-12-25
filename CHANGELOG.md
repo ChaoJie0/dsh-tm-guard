@@ -25,6 +25,21 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **Defaults flipped: safe shapes are listed, everything else is refused (L5-b r14).**  Thirteen reviews closed the
+  individual carriers and the count kept rebounding (4 -> 12 -> 8 root-cause groups), because "deny what is known to be
+  dangerous" has an inexhaustible complement.  r14 inverts the first decision: a command is allowed on shape only if its
+  verb is on a **shape allow-list** and its arguments match that verb's allowed form; anything else is `unknown`/deny
+  before the path gate runs.  The path gate is unchanged and still decides *what* an allowed verb may touch.  Legacy
+  semantics stay reachable for pinning: `TM_GUARD_MODE=legacy`.
+  Shape rules: inline code flags (`-c/-e/-m/-r/-I/-p/--eval/--print/--require/--import/--module/--loader`, glued or
+  spaced) are refused; a program that lives outside the command text (`npm run|test|start`, `make`, `bash -c`,
+  `node <<JS`, `env FOO=1 …`, `curl`, `dd`) is refused; member lists and program files (`tar -T`, `zip -@`, `gzip -r`,
+  `cpio -o`, `awk -f`, `sed -f`, `sed -i`, `find -exec|-delete|-fprint`) are refused; `git` is limited to a subcommand
+  allow-list without `-c`/`--exec-path`; `find` without an action is allowed, `sed`/`awk` only with an inline program
+  whose text cannot read or write (`r`/`w`/`e`/`getline`/`system`/`ARGV`/`ENVIRON`).
+  Cost, stated plainly: this raises false denies by design.  `python3 -m pytest`, `npx tsc`, `npm test`, `make`,
+  `bash -lc`, `pytest` and every other "the program is not in the command" form now ask a human.  On a 46-command
+  everyday set, 13 were refused, all of them forms whose payload lives outside the command text.
 - **Programs that live in a file, a variable or a manifest (L5-b r13).**  The twelfth review read the fixture through
   twelve root-cause groups and every one was the same shape: the command names a *container*, not the payload.  r13
   closes them: a program on **stdin** (`python3 /dev/stdin <<< …`, `/dev/fd/N`, `-` fed by a here-string), an

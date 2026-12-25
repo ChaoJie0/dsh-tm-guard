@@ -6,6 +6,13 @@ import assert from 'node:assert/strict'
 import os from 'node:os'
 import { classifyBashCommand, classifyToolCall, normalizeForMatch } from './src/classifier.ts'
 import { isPathProtected, __setExecOverride } from './src/tm.ts'
+// This suite pins the literal-path classifier that thirteen review rounds built.
+// r14 puts a shape allow-list in front of it and deliberately refuses shapes
+// these tests call benign (`python3 -c`, heredocs, `find -exec`). Keep the suite
+// on the legacy gate so that regression coverage still runs; the allow-list
+// itself is covered by test-shape-allowlist.mts.
+process.env.TM_GUARD_MODE = 'legacy'
+
 
 const HOME = os.homedir()
 const DENY_READ = ['~/.ssh', '~/.aws', '~/Library/Keychains']

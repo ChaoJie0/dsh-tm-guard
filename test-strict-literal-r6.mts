@@ -7,6 +7,10 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { classifyBashCommand, decide } from './src/classifier.ts'
+// Legacy-gate suite (see test-classifier-edge.mts): pins the literal-path rules.
+// The r14 shape allow-list is covered by test-shape-allowlist.mts.
+process.env.TM_GUARD_MODE = 'legacy'
+
 
 const H = mkdtempSync(join(tmpdir(), 'tm-r6-'))
 mkdirSync(join(H, '.ssh'), { recursive: true })

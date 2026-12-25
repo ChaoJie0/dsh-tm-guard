@@ -2,6 +2,10 @@
 // Run: node test-classifier.mts
 import { classifyBashCommand, decide } from './src/classifier.ts'
 import { mkdirSync } from 'node:fs'
+// Legacy-gate suite (see test-classifier-edge.mts): pins pre-r14 categories and
+// literal-path outcomes. The r14 shape allow-list has its own suite.
+process.env.TM_GUARD_MODE = 'legacy'
+
 
 // Run relative-path assertions against a neutral temp workspace,
 // so expected paths don't depend on the developer's home directory.

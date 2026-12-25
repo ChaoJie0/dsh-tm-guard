@@ -9,6 +9,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { classifyBashCommand } from './src/classifier.ts'
 import { scanCommandForEgress } from './src/scan-scripts.ts'
+// This suite pins the literal-path classifier that thirteen review rounds built.
+// r14 puts a shape allow-list in front of it and deliberately refuses shapes
+// these tests call benign (`python3 -c`, heredocs, `find -exec`). Keep the suite
+// on the legacy gate so that regression coverage still runs; the allow-list
+// itself is covered by test-shape-allowlist.mts.
+process.env.TM_GUARD_MODE = 'legacy'
+
 
 async function gate(cmd: string) {
   const cls = classifyBashCommand(cmd)

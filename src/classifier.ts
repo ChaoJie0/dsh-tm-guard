@@ -15,6 +15,7 @@
  */
 
 import { basename, dirname, join, resolve } from 'node:path'
+import { checkShape } from './allowlist.ts'
 import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 
 export type OpCategory =
@@ -9628,6 +9629,14 @@ function detectLiteralOnlyViolation(
   return null
 }
 
+
+/** Categories `decide()` would let through when the paths check out. */
+function isAllowableVerdict(r: ClassifyResult): boolean {
+  if (r.forceDeny) return false
+  if (r.targetPaths.some((t) => t.startsWith('/.tmguard-'))) return false
+  return ['read', 'vcs_local', 'local_exec', 'local_network', 'file_write'].includes(r.category)
+}
+
 export function classifyBashCommand(
   rawCommand: string,
   denyReadPaths: string[] = [],
@@ -9640,7 +9649,15 @@ export function classifyBashCommand(
   // again on the next one so filesystem changes are never served stale.
   CANON_PER_CALL = new Map()
   try {
-    return classifyBashCommandInner(rawCommand, denyReadPaths)
+    const result = classifyBashCommandInner(rawCommand, denyReadPaths)
+    // r14: the shape allow-list governs the ALLOW side only. A verdict that is
+    // already a deny keeps its more precise category and reason; one that would
+    // have been allowed must first match a program+argument shape on the list.
+    if (process.env.TM_GUARD_MODE !== 'legacy' && isAllowableVerdict(result)) {
+      const shape = checkShapeGate(rawCommand)
+      if (shape) return shape
+    }
+    return result
   } finally {
     ACTIVE_CWD = prev
     CANON_PER_CALL = prevCanon
@@ -9703,10 +9720,55 @@ function makefileRefusal(deny: string[], file: string | null, dir = ACTIVE_CWD):
   }
 }
 
+const SHAPE_PREFIX_WORDS = new Set(['command', 'builtin', 'exec', 'nohup', 'time', 'stdbuf', 'nice'])
+
+/** Adjudicate every segment against the allow-list; return null when all pass. */
+function checkShapeGate(rawCommand: string): ClassifyResult | null {
+  for (const seg of shellSegments(rawCommand)) {
+    if (/<<-?\s*['"]?[A-Za-z_]/.test(seg)) {
+      return {
+        category: 'unknown',
+        reason: 'a here-document feeds a program whose body is outside the command text (shape allow-list)',
+        targetPaths: [],
+        mutates: false,
+      }
+    }
+    const words = shellWords(seg).map((t) => cleanWord(t.text))
+    let i = 0
+    // Leading assignments and pass-through wrapper words do not change which
+    // program runs, so they are stripped before the shape is judged.
+    for (; i < words.length; i++) {
+      const w = words[i]
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) continue
+      if (SHAPE_PREFIX_WORDS.has(w)) {
+        // skip the wrapper's own numeric/flag arguments
+        while (i + 1 < words.length && /^-/.test(words[i + 1])) i++
+        continue
+      }
+      if (/^\d*[<>]/.test(w)) continue
+      break
+    }
+    if (i >= words.length) continue   // a bare assignment or redirection
+    const verb = (words[i].split('/').pop() ?? '').toLowerCase()
+    if (!verb) continue
+    const verdict = checkShape(verb, words.slice(i + 1))
+    if (!verdict.allow) {
+      return {
+        category: 'unknown',
+        reason: `${verdict.reason} (shape allow-list)`,
+        targetPaths: [],
+        mutates: false,
+      }
+    }
+  }
+  return null
+}
+
 function classifyBashCommandInner(
   rawCommand: string,
   denyReadPaths: string[] = [],
 ): ClassifyResult {
+
   // A startup file or preload hook runs code that is nowhere in this text, so
   // no later check can clear it. Refuse before the category shortcuts do.
   for (const seg of shellSegments(rawCommand)) {
