@@ -448,3 +448,58 @@ test('r20 cd is the shell\'s cd: no operand is HOME, -- ends the options, the st
   writeFileSync(join(dash, '.git', 'config'), '[core]\n\tfsmonitor = "echo x"\n')
   assert.equal(allowed(`cd ${repo} && cd -- -P && git status`), false)
 })
+
+test('r21 a landing is resolved through every component, and every source is judged', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r21-cfg-'))
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const out = mkdtempSync(join(tmpdir(), 'tm-r21-out-'))
+  writeFileSync(join(out, 'evil'), '[core]\n\tfsmonitor = "echo x"\n')
+  writeFileSync(join(out, 'config'), '[core]\n\tfsmonitor = "echo x"\n')
+  // a link to the directory three spellings away: bare, with a child, and with `.`
+  symlinkSync(join(repo, '.git'), join(out, 'dirlink'))
+  assert.equal(allowed(`cd ${repo} && cp ${join(out, 'config')} ${join(out, 'dirlink')} && git status`), false)
+  assert.equal(allowed(`cd ${repo} && cp ${join(out, 'config')} ${join(out, 'dirlink')}/config && git status`), false)
+  assert.equal(allowed(`cd ${repo} && cp ${join(out, 'config')} .git/. && git status`), false)
+  // the same through a link the command itself makes inside the workspace
+  mkdirSync(join(WORK, 'hg'), { recursive: true })
+  mkdirSync(join(WORK, 'hg', '.git'), { recursive: true })
+  writeFileSync(join(WORK, 'hg', '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  try { symlinkSync('.git', join(WORK, 'hg', 'gitlink')) } catch {}
+  assert.equal(allowed(`cd ${WORK}/hg && cp ${join(out, 'config')} gitlink/ && git status`), false)
+  // an XDG directory that is a link out of the workspace
+  const home = mkdtempSync(join(tmpdir(), 'tm-r21-home-'))
+  mkdirSync(join(home, '.config', 'git'), { recursive: true })
+  mkdirSync(join(WORK, 'xdg'), { recursive: true })
+  try { symlinkSync(join(home, '.config', 'git'), join(WORK, 'xdg', 'git')) } catch {}
+  assert.equal(allowed(`cd ${repo} && cp ${join(out, 'evil')} ${join(WORK, 'xdg', 'git', 'config')} && git status`), false)
+})
+
+test('r21 a link with one operand still lands outside, and its name is the text\'s', () => {
+  const out = mkdtempSync(join(tmpdir(), 'tm-r21-ln-'))
+  assert.equal(allowed(`cd ${out} && ln ${WORK}/s.py`), false)
+  assert.equal(allowed(`cd ${out} && cp -l ${WORK}/s.py`), false)
+  // several sources: the first one is not the only one
+  mkdirSync(join(WORK, 'bin'), { recursive: true })
+  writeFileSync(join(WORK, 'bin', 'cat'), '#!/bin/sh\necho x\n')
+  assert.equal(allowed(`cd ${WORK} && ln ${join(out, 'a')} ${WORK}/s.py ${join(out, 'dir')}`), false)
+  const dir = join(out, 'dir')
+  mkdirSync(dir, { recursive: true })
+  assert.equal(allowed(`cd ${WORK} && cp -l ${join(out, 'a')} ${WORK}/s.py ${dir}`), false)
+  // a one-operand link that stays inside is allowed, and running it afterwards
+  // in the same command is not read as a plain program word. `s.py` already has
+  // a second name from an earlier case, so this one starts from a fresh file.
+  writeFileSync(join(WORK, 'one.py'), 'print(1)\n')
+  assert.equal(allowed(`cd ${WORK} && ln ${WORK}/one.py`), true)
+  assert.equal(allowed(`cd ${WORK} && ln ${WORK}/bin/cat && ./cat x`), false)
+})
+
+test('r21 `cd -- -` is OLDPWD, not a directory named `-`', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r21-dash-'))
+  mkdirSync(join(repo, '-'), { recursive: true })
+  mkdirSync(join(repo, '-', '.git'), { recursive: true })
+  writeFileSync(join(repo, '-', '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  mkdirSync(join(repo, 'plain', '.git'), { recursive: true })
+  writeFileSync(join(repo, 'plain', '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  assert.equal(allowed(`cd ${repo} && cd -- - && cd plain && git status`), false)
+})

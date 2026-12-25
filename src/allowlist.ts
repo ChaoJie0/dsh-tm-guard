@@ -14,7 +14,7 @@
  * member lists — is refused structurally rather than enumerated.
  */
 
-import { accessSync, constants as fsConstants, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
 export interface ShapeVerdict {
@@ -432,14 +432,18 @@ export const SYSTEM_PATH_DIRS = new Set([
  * a stock install, so the name alone proves nothing (r19 §3.1); a directory the
  * agent can write needs the same identity checks as any other (r20).
  */
-function trustedSystemDir(dir: string): boolean {
+export function trustedSystemDir(dir: string): boolean {
   if (!SYSTEM_PATH_DIRS.has(dir)) return false
-  try {
-    accessSync(dir, fsConstants.W_OK)
-    return false
-  } catch {
-    return true
-  }
+  // Asked of the mode bits, not of `access`: inside a tool sandbox `access`
+  // answers EPERM for a directory the user can in fact write, which would let a
+  // name in this list cover a link the agent planted (r20 N4).
+  const st = statSync(dir, { throwIfNoEntry: false })
+  if (!st || !st.isDirectory()) return false
+  const mode = st.mode & 0o7777
+  if ((mode & 0o022) !== 0) return false                       // group/other write
+  const uid = typeof process.getuid === 'function' ? process.getuid() : -1
+  if (uid >= 0 && st.uid === uid && (mode & 0o200) !== 0) return false  // ours, and writable
+  return true
 }
 
 function workspaceProgram(

@@ -25,8 +25,23 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **Every component of a landing, and every source of a link (L5-b r21).**  The twentieth review closed r17's
+  twenty-six items, all 22 of r18's, and 11 of r19's 12, and opened four groups of its own; r21 answers all ten of its
+  chains. A git config write is now resolved through **every component**: a write into a link to `.git`
+  (`P/cfgdir_link/config`), into a link the command itself makes inside the workspace (`ln -s .git gitlink` then
+  `cp … gitlink/`), into `.git/.`, and into an `XDG` directory that is a link out of the workspace all land on the
+  config and are refused. An outward link is judged for **every** source and for the **one-operand** form: with one
+  operand the link lands in the current directory under the source's own name, so `cd P && ln W/file` is refused, and
+  the name it creates is in the command text, so running it in the same command is refused too. `cd -- -` is OLDPWD,
+  not a directory named `-` (the `--` ends the options; `-` is still the shell's own OLDPWD). And an explicit program
+  path is judged by its directory's **mode bits**, not by the directory's name, so a hard link named `cat` planted in
+  `/opt/homebrew/bin` is refused — verified by planting one there and removing it (`which cat` back to `/bin/cat`).
+  Measured on the maintainer's laptop (host and batch, not one number elsewhere): `node --test` 844 pass / 0 fail,
+  `PERF_STRICT=1` 2.19 ms/op against a 2.5 ceiling on the 39-command batch, the 45-command everyday list unchanged at
+  20 allow / 25 deny, and the ten chains from the r20 review all deny. The r21 review has not run.
 - **A link is judged by what it opens, and a write by where it lands (L5-b r20).**  The nineteenth review closed r17's
-  twenty-six items and 21 of r18's 22, and opened three groups of its own; r20 answers them. A git config write is now
+  twenty-six items and 21 of r18's 22, and opened three groups of its own; r20 closed 11 of those 12 (its `N1b` — a
+  config write through a link directory — stayed open until r21). A git config write is now
   refused by its **landing place**: the destination is resolved through links — a dangling link included, since it
   already names the file the write becomes — a destination directory counts whether or not it is spelled with a
   trailing slash (`cp x .git`, `ln -s x .git` land *inside* `.git`), and a write into a file that already has more than
