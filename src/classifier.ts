@@ -9764,16 +9764,23 @@ function foldNumerics(code: string): string {
   return code
     // A name written as numbers is still written: `bytes([103,105,116])`,
     // `Buffer.from([103,105,116])`, `String.fromCharCode(103,105,116)` (r36 N22).
-    .replace(/(?:bytes|bytearray)\(\s*\[([0-9,\s]+)\]\s*\)/g, (_m, ns: string) =>
+    .replace(/(?:bytes|bytearray)\(\s*\[([0-9a-fA-Fx,\s]+)\]\s*\)/g, (_m, ns: string) =>
       ns.split(',').map((n) => String.fromCharCode(Number(n.trim()))).join(''))
-    .replace(/Buffer\.from\(\s*\[([0-9,\s]+)\]/g, (_m, ns: string) =>
+    .replace(/Buffer\.from\(\s*\[([0-9a-fA-Fx,\s]+)\]/g, (_m, ns: string) =>
       ns.split(',').map((n) => String.fromCharCode(Number(n.trim()))).join(''))
-    .replace(/(?:String\.)?from(?:CharCode|CodePoint)\(\s*([0-9,\s]+)\)/gi, (_m, ns: string) =>
+    .replace(/(?:String\.)?from(?:CharCode|CodePoint)\(\s*([0-9a-fA-Fx,\s]+)\)/gi, (_m, ns: string) =>
       `'${ns.split(',').map((n) => String.fromCharCode(Number(n.trim()))).join('')}'`)
-    .replace(/pack\(\s*['"]?C\*?['"]?\s*,?\s*([0-9,\s]+)\)/g, (_m, ns: string) =>
+    .replace(/pack\(\s*['"]?C\*?['"]?\s*,?\s*([0-9a-fA-Fx,\s]+)\)/g, (_m, ns: string) =>
       `'${ns.split(',').map((n) => String.fromCharCode(Number(n.trim()))).join('')}'`)
     .replace(/format\(\s*(\d{1,3})\s*,\s*['"]c['"]\s*\)/g, (_m, n: string) => `'${String.fromCharCode(Number(n))}'`)
     .replace(/['"]\{:c\}['"]\.format\(\s*(\d{1,3})\s*\)/g, (_m, n: string) => `'${String.fromCharCode(Number(n))}'`)
+    // Perl writes characters with `sprintf` as readily as with `pack` (r38 N24).
+    .replace(/sprintf\(\s*['"]((?:[^'"\\]|\\.)*%c(?:[^'"\\]|\\.)*)['"]\s*,?\s*\(?([0-9a-fA-Fx,\s]+)\)?\)/g,
+      (_m, body: string, ns: string) => {
+        const nums = ns.split(',').map((n) => Number(n.trim()))
+        let k = 0
+        return `'${body.replace(/%c/g, () => String.fromCharCode(nums[k++] ?? 0))}'`
+      })
     .replace(/['"]((?:[^'"\\]|\\.)*%c(?:[^'"\\]|\\.)*)['"]\s*%\s*\(([0-9,\s]+)\)/g,
       (_m, body: string, ns: string) => {
         const nums = ns.split(',').map((n) => Number(n.trim()))

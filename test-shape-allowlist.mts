@@ -1007,3 +1007,20 @@ test('r37 format, codePoint and pack spell the same name', () => {
   spell('plain.sh', `python3 -c "print('digit')"`)
   assert.equal(allowed(`cd ${base} && sh plain.sh`), true)
 })
+
+test('r38 hex lists and sprintf are the same name', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r38-hex-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const f = join(base, 'f')
+  const spell = (name: string, line: string): void => writeFileSync(join(base, name), `cd ${repo}\n${line}\n`)
+  spell('hexlist.sh', `python3 -c "import os; os.system(bytes([0x67,0x69,0x74])+' status')"`)
+  spell('sprintf.sh', `perl -e 'system(sprintf("%c%c%c",103,105,116)." status")'`)
+  spell('hexcfg.sh', `python3 -c "import os; os.system(bytes([0x67,0x69,0x74])+' config --local core.fsmonitor ${f}')"`)
+  for (const n of ['hexlist.sh', 'sprintf.sh', 'hexcfg.sh']) {
+    assert.equal(allowed(`cd ${base} && sh ${n}`), false, n)
+  }
+  spell('plain.sh', `python3 -c "print('digit')"`)
+  assert.equal(allowed(`cd ${base} && sh plain.sh`), true)
+})
