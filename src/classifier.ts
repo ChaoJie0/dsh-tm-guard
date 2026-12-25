@@ -10857,6 +10857,12 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
             let t: string
             try { t = realPath(resolve(dirname(p), readlinkSync(p))) } catch { return true }
             if (!(t === rootHere || t.startsWith(`${rootHere}/`))) return true
+            // A target inside the workspace is not automatically the tree's own
+            // content: it may sit outside the tree and carry more than one link,
+            // in which case the link leads to content an outside name shares
+            // (r55). Judge the file the link ends at, not just where it points.
+            const ts = lstatSync(t, { throwIfNoEntry: false })
+            if (ts && ts.isFile() && ts.nlink > 1) return true
             continue
           }
           // A file with more than one link shares its content with a name this

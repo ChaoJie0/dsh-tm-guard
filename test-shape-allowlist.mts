@@ -1106,6 +1106,16 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     // does not show, so the copy carries an outside program (r54).
     linkSync(join(foreignTree, 'cat'), join(root, 'src', 'node_modules', '.bin', 'head'))
     assert.equal(allowed(`cd ${root} && cp -R src/. . && cat x.txt`, root), false, 'a hard link in the tree')
+    // The same file reached through a link, not walked directly: the link ends
+    // inside the workspace but on content an outside name also holds (r55).
+    linkSync(join(foreignTree, 'cat'), join(root, 'shared'))
+    symlinkSync(join(root, 'shared'), join(root, 'src', 'node_modules', '.bin', 'tail'))
+    assert.equal(allowed(`cd ${root} && cp -R src/. . && cat x.txt`, root), false, 'a link onto content an outside name shares')
+    // A link inside the tree onto an ordinary file of the workspace is fine.
+    writeFileSync(join(root, 'own.txt'), 'own\n')
+    symlinkSync(join(root, 'own.txt'), join(root, 'src', 'node_modules', '.bin', 'sort'))
+    assert.equal(allowed(`cd ${root} && cp -R src/. sub`, root), true, "a link onto the workspace's own file")
+
     mkdirSync(join(root, 'plain'), { recursive: true })
     writeFileSync(join(root, 'plain', 'a.txt'), 'a\n')
     assert.equal(allowed(`cd ${root} && cp -R plain/. .`, root), true, 'a tree that links nowhere')
