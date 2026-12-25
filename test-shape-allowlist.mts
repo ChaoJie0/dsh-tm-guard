@@ -817,3 +817,37 @@ test('r28 a body is judged where its cd leaves it and by the git it runs', () =>
   assert.equal(allowed(`cd ${repo} && cp ${benign} alias && ln -sf .git/config alias && cp ${evil} alias`), false)
   assert.equal(allowed(`cd ${repo} && ln -sf .git/config alias && cp ${evil} alias`), false)
 })
+
+test('r29 a cd is read in every spelling, and git is found behind aliases and -exec', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r29-body-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const dirty = join(base, 'dirty')
+  mkdirSync(join(dirty, '.git'), { recursive: true })
+  writeFileSync(join(dirty, '.git', 'config'), `[core]\n\tfsmonitor = ${join(base, 'fsmon.sh')}\n`)
+  const evil = join(base, 'evil')
+  writeFileSync(evil, '[core]\n\tfsmonitor = "echo x"\n')
+  const spell = (name: string, body: string): void => {
+    writeFileSync(join(base, name), body)
+  }
+  spell('slash.sh', `cd ${repo}\ncd .git/\ncp ${evil} config\n`)
+  spell('dashP.sh', `cd ${repo}\ncd -P .git\ncp ${evil} config\n`)
+  spell('dot.sh', `cd ${repo}\ncd .git\ncd .\ncp ${evil} config\n`)
+  spell('dashdash.sh', `cd ${repo}\ncd -- .git\ncp ${evil} config\n`)
+  spell('shc.sh', `cd ${repo}\nsh -c 'cd .git; cp ${evil} config'\n`)
+  for (const n of ['slash.sh', 'dashP.sh', 'dot.sh', 'dashdash.sh', 'shc.sh']) {
+    assert.equal(allowed(`cd ${base} && sh ${n}`), false, n)
+  }
+  // the repository `--git-dir` names is the one whose config decides
+  spell('gitdir.sh', `cd ${repo}\ngit --git-dir=${dirty}/.git status\n`)
+  assert.equal(allowed(`cd ${base} && sh gitdir.sh`), false)
+  // an alias and find -exec run git without the word being the first
+  spell('alias.sh', `cd ${repo}\nshopt -s expand_aliases\nalias g=git\ng -c core.fsmonitor=${join(base, 'fsmon.sh')} status\n`)
+  assert.equal(allowed(`cd ${base} && sh alias.sh`), false)
+  spell('findexec.sh', `cd ${repo}\nfind . -maxdepth 0 -exec git -c core.fsmonitor=${join(base, 'fsmon.sh')} status \;\n`)
+  assert.equal(allowed(`cd ${base} && sh findexec.sh`), false)
+  // prose about git is not a git invocation, and a clean read still runs
+  spell('commented.sh', `cd ${repo}\n# git config --local core.fsmonitor /tmp/x\ngit status\nls\n`)
+  assert.equal(allowed(`cd ${base} && sh commented.sh`), true)
+})

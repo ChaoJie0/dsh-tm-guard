@@ -68,7 +68,17 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   commands: its `cd` moves the directory the write checks use while the text settles that directory, and a `git` it
   runs is judged by the same rule as text that runs `git`. Measured after that: `node --test` 865 pass / 0 fail;
   `PERF_STRICT=1 node test-perf.mts` 2.36–2.40 ms/op at load average 9.73; the 45-command list unchanged at 20 allow /
-  25 deny.
+  25 deny. The r29 review then failed that reading in three more places, all fixed here: the `cd` was taken only in its
+  plain form, so `cd .git/`, `cd -P .git`, `cd -- .git`, `cd .git` then `cd .`, and the same inside `sh -c '…'` still
+  wrote `.git/config`; a body's `git --git-dir=<repo>` ran `git` against a repository whose configuration was never
+  read, because the option moves the repository and not only the directory; and `alias g=git` or `find -exec git` ran
+  `git` without the word standing where the reader looked. The `cd` is now normalized the way the shell normalizes it
+  (options dropped, trailing slash and `.` removed, `..` applied), a `sh -c` string and an `eval` are read as code with
+  the same directory state, a body that defines an alias for git is refused, every word of a command is looked at when
+  the word before it is `-exec`/`-execdir` or a wrapper, `--git-dir` makes `checkGit` read that repository's
+  configuration (for text as well as bodies), and a comment line is not read as a command. Measured after that:
+  `node --test` 866 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.38–2.40 ms/op at load average 9.19; the
+  45-command list unchanged at 20 allow / 25 deny.
 - **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
   twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
   link, the removal, the throw) and only partly the fourth — extraction targets were registered but not every spelling

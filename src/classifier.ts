@@ -9515,43 +9515,140 @@ function scriptBodyNamesGitConfig(body: string): boolean {
 /** Wrappers whose word before `git` is not the program. */
 const BODY_WRAPPERS = new Set(['sudo', 'command', 'env', 'nohup', 'exec', 'time', 'nice'])
 
-/** Words of one command, with the quoting a shell would remove. */
+/** Lines that are comments run nothing; a body's prose is not its program. */
+function stripBodyComments(body: string): string {
+  return body
+    .split('\n')
+    .filter((line) => !/^\s*#/.test(line))
+    .join('\n')
+}
+
+/** The body's commands, split where the shell would split them. */
+function bodySegments(body: string): string[] {
+  const out: string[] = []
+  let cur = ''
+  let quote: string | null = null
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]
+    if (quote !== null) {
+      cur += ch
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      cur += ch
+      continue
+    }
+    if (ch === '\\') {
+      cur += ch + (body[i + 1] ?? '')
+      i++
+      continue
+    }
+    if (/[;\n|&(){}]/.test(ch)) {
+      out.push(cur)
+      cur = ''
+      continue
+    }
+    cur += ch
+  }
+  out.push(cur)
+  return out
+}
+
+/** One command's words, with the quoting a shell would remove. */
 function bodyWords(seg: string): string[] {
-  return seg
-    .split(/\s+/)
-    .map((w) => w.replace(/['"`\\]/g, ''))
-    .filter((w) => w !== '')
+  const out: string[] = []
+  let cur = ''
+  let quote: string | null = null
+  for (const ch of seg) {
+    if (quote !== null) {
+      if (ch === quote) quote = null
+      else cur += ch
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (cur !== '') out.push(cur)
+      cur = ''
+      continue
+    }
+    cur += ch
+  }
+  if (cur !== '') out.push(cur)
+  return out
+}
+
+const BODY_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
+
+/** `cd`'s argument, normalized the way the shell normalizes it (r29 N10). */
+function normalizeBodyDir(dir: string, arg: string): string {
+  const parts = dir.split('/').filter(Boolean)
+  for (const part of arg.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') parts.pop()
+    else parts.push(part)
+  }
+  return `/${parts.join('/')}`
+}
+
+/** The `cd` argument, past its options; null when the text settles none. */
+function cdArgument(words: string[]): string | null {
+  for (let i = 1; i < words.length; i++) {
+    const w = words[i]
+    if (w === '-P' || w === '-L' || w === '--') continue
+    if (w.startsWith('-')) return null
+    return w
+  }
+  return null
 }
 
 /**
  * What a script body would do with git's configuration, read the way its own
- * `cd` and its own commands run: `cd .git` then `cp evil config` writes
- * `.git/config` without spelling it (r28 N10), and `git config` or `git -c`
- * inside a body writes and injects the same file (r28 N11). The directory is
- * followed only while the text settles it; a `cd` into a computed path stops
- * the following, which is the residual every runtime-built target shares.
+ * commands run: `cd .git` then `cp evil config` writes `.git/config` without
+ * spelling it (r28 N10) in any spelling of that `cd` (r29 N10), `git config`
+ * or `git -c` writes and injects the same file (r28 N11) behind its aliases
+ * and `find -exec` too (r29 N14), and `git --git-dir` is judged by the
+ * repository it names (r29 N13). The directory is followed only while the
+ * text settles it; a computed one is the residual every runtime target shares.
  */
 function bodyGitRefusal(body: string, startDir: string): string | null {
   let dir = startDir
   let known = true
-  for (const raw of body.split(/([;\n|&(){}]+)/)) {
-    if (/^[;\n|&(){}]+$/.test(raw)) continue
+  for (const raw of bodySegments(stripBodyComments(body))) {
     const words = bodyWords(raw)
     if (words.length === 0) continue
-    const verb = words[0]
-    if (verb === 'cd' || verb === 'pushd') {
-      const arg = words[1]
-      if (arg === undefined || /[$~*?]/.test(arg)) {
+    if (words[0] === 'alias') {
+      if (words.slice(1).some((w) => /(?:^|[\s='"])(?:[^\s='"]*\/)?git(?:[\s'"]|$)/.test(w))) {
+        return 'its body aliases git, so the program a later git runs is not settled'
+      }
+      continue
+    }
+    if (words[0] === 'eval' || BODY_SHELLS.has(words[0])) {
+      const ci = words.indexOf('-c')
+      const inner = ci >= 0 ? words[ci + 1] : words[0] === 'eval' ? words.slice(1).join(' ') : undefined
+      if (inner !== undefined && inner !== '') {
+        const nested = bodyGitRefusal(inner, known ? dir : startDir)
+        if (nested !== null) return nested
+      }
+      if (words[0] === 'eval') continue
+    }
+    if (words[0] === 'cd' || words[0] === 'pushd') {
+      const arg = cdArgument(words)
+      if (arg === null || /[$~*?]/.test(arg)) {
         known = false
         continue
       }
       if (!known) continue
-      dir = arg.startsWith('/') ? arg : `${dir}/${arg}`
+      dir = normalizeBodyDir(dir, arg)
       continue
     }
     if (known) {
-      const tail = dir.endsWith('/.git') || dir.toLowerCase().endsWith('\.git')
-      if (tail) {
+      const tail = dir.split('/').filter(Boolean).pop()?.toLowerCase()
+      if (tail === '.git') {
         for (const w of words) {
           const name = w.replace(/\/(?:\.\/)+/g, '/').replace(/\/+/g, '/').toLowerCase()
           if (name === 'config' || name === 'config.worktree' || name === './config') {
@@ -9560,20 +9657,23 @@ function bodyGitRefusal(body: string, startDir: string): string | null {
         }
       }
     }
-    let k = 0
-    while (k < words.length && (BODY_WRAPPERS.has(words[k].toLowerCase()) || words[k].includes('=') || words[k].startsWith('-'))) k++
-    const head = words[k]
-    if (head === undefined) continue
-    const prog = head.toLowerCase()
-    if (prog !== 'git' && !prog.endsWith('/git')) continue
-    let verdict
-    try {
-      verdict = checkGit(words.slice(k + 1), known ? dir : startDir)
-    } catch {
-      return 'its body runs git, which could not be judged'
-    }
-    if (!verdict.allow) {
-      return `its body runs ${words.slice(k, k + 4).join(' ')}: ${verdict.reason}`
+    for (let i = 0; i < words.length; i++) {
+      const prog = words[i].toLowerCase()
+      if (prog !== 'git' && !prog.endsWith('/git')) continue
+      const before = words[i - 1]?.toLowerCase()
+      const reached = i === 0 ||
+        before === undefined ||
+        /^(?:-exec|-execdir|sudo|command|env|nohup|exec|time|nice)$/.test(before)
+      if (!reached) continue
+      let verdict
+      try {
+        verdict = checkGit(words.slice(i + 1), known ? dir : startDir)
+      } catch {
+        return 'its body runs git, which could not be judged'
+      }
+      if (!verdict.allow) {
+        return `its body runs ${words.slice(i, i + 4).join(' ')}: ${verdict.reason}`
+      }
     }
   }
   return null

@@ -244,6 +244,20 @@ export function checkGit(args: string[], base?: string): ShapeVerdict {
   if (hasFlag(args, '-c', '--exec-path', '--config-env')) {
     return deny('git -c/--exec-path injects configuration or code into the invocation')
   }
+  // `--git-dir` moves the repository git reads: its configuration is the one
+  // that decides what runs, so that directory is checked instead of the cwd
+  // (r29 N13). A directory git cannot open is not one this gate can clear.
+  const gdAt = args.findIndex((a) => a === '--git-dir' || a.startsWith('--git-dir='))
+  if (gdAt >= 0) {
+    const gd = args[gdAt] === '--git-dir' ? args[gdAt + 1] : args[gdAt].slice('--git-dir='.length)
+    if (gd === undefined || gd === '') return deny('git --git-dir without a directory names nothing this check can read')
+    const target = isAbsolute(gd) ? gd : resolve(base ?? process.cwd(), gd)
+    const dots = statSync(target, { throwIfNoEntry: false })
+    if (!dots) return deny(`git --git-dir=${gd} names a repository this check cannot read`)
+    const gitDir = dots.isDirectory() && target.endsWith('.git') ? target : join(target, '.git')
+    const why = gitConfigRunsProgram(gitDir)
+    if (why !== null) return deny(`git --git-dir=${gd}: ${why}`)
+  }
   const sub = args.find((a) => !a.startsWith('-'))
   if (sub === undefined) return deny('git without a subcommand has nothing verifiable to run')
   // Repository-supplied programs are the whole problem: hooks, editors, the
