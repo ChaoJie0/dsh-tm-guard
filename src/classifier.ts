@@ -10865,11 +10865,18 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
             let t: string
             try { t = realPath(resolve(dirname(p), readlinkSync(p))) } catch { return true }
             if (!(t === rootHere || t.startsWith(`${rootHere}/`))) return true
+            const ts = lstatSync(t, { throwIfNoEntry: false })
+            // A name nobody has made yet is filled in by whoever gets there
+            // first, and the copy runs whatever it becomes (r56, r58).
+            if (!ts) return true
+            // A link onto a directory is not a program: the copy puts a
+            // directory there, and running it fails. Workspace layouts that
+            // link packages together keep working this way (pnpm).
+            if (ts.isDirectory()) continue
             if (!(t === treeRoot || t.startsWith(`${treeRoot}/`))) return true
             // Inside the tree, a file with more than one link still shares its
             // content with a name the tree does not show (r54).
-            const ts = lstatSync(t, { throwIfNoEntry: false })
-            if (ts && ts.isFile() && ts.nlink > 1) return true
+            if (ts.isFile() && ts.nlink > 1) return true
             continue
           }
           // A file with more than one link shares its content with a name this

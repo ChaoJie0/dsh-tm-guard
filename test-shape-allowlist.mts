@@ -1126,6 +1126,15 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     const savedOwn = process.env.PATH
     process.env.PATH = `${join(ownTree, 'node_modules', '.bin')}:/usr/bin:/bin`
     assert.equal(allowed(`cd ${ownTree} && cp -R node_modules/. .`, ownTree), true, 'a link inside the tree')
+    // A link onto a directory is not a program, so a workspace that links its
+    // packages together still copies its node_modules (pnpm).
+    mkdirSync(join(ownTree, 'packages', 'lib'), { recursive: true })
+    symlinkSync(join('..', 'packages', 'lib'), join(ownTree, 'node_modules', 'linked'))
+    assert.equal(allowed(`cd ${ownTree} && cp -R node_modules/. .`, ownTree), true, 'a link onto a directory')
+    // A link whose target is not there yet is filled in by whoever gets there
+    // first, even inside the tree (r58).
+    symlinkSync(join(ownTree, 'node_modules', 'pkg', 'bin', 'later.js'), join(ownTree, 'node_modules', '.bin', 'later'))
+    assert.equal(allowed(`cd ${ownTree} && cp -R node_modules/. .`, ownTree), false, 'a link to a name nobody made yet')
     process.env.PATH = savedOwn
     // A link whose target does not exist yet is filled in by whoever gets there
     // first; the same command can make it an outside link (r56).
