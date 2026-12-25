@@ -1111,13 +1111,9 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     linkSync(join(foreignTree, 'cat'), join(root, 'shared'))
     symlinkSync(join(root, 'shared'), join(root, 'src', 'node_modules', '.bin', 'tail'))
     assert.equal(allowed(`cd ${root} && cp -R src/. . && cat x.txt`, root), false, 'a link onto content an outside name shares')
-    // A link inside the tree onto an ordinary file of the workspace is fine.
-    writeFileSync(join(root, 'own.txt'), 'own\n')
-    symlinkSync(join(root, 'own.txt'), join(root, 'src', 'node_modules', '.bin', 'sort'))
-    // A link that leaves the tree names a file the tree does not own, so the
-    // copy carries whatever that name is or becomes (r56, r57).
-    assert.equal(allowed(`cd ${root} && cp -R src/. . && cat x.txt`, root), false, 'a link onto a name outside the tree')
-    // A link that stays inside the tree is the tree's own content.
+    // A link whose target looks fine right now still decides nothing: the same
+    // command can replace the target after the copy, so any link in the tree is
+    // refused when the copy lands on a PATH entry (r59).
     const ownTree = mkdtempSync(join(tmpdir(), 'tm-r57-own-'))
     mkdirSync(join(ownTree, 'node_modules', '.bin'), { recursive: true })
     mkdirSync(join(ownTree, 'node_modules', 'pkg', 'bin'), { recursive: true })
@@ -1125,16 +1121,14 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     symlinkSync(join('..', 'pkg', 'bin', 'run.js'), join(ownTree, 'node_modules', '.bin', 'run'))
     const savedOwn = process.env.PATH
     process.env.PATH = `${join(ownTree, 'node_modules', '.bin')}:/usr/bin:/bin`
-    assert.equal(allowed(`cd ${ownTree} && cp -R node_modules/. .`, ownTree), true, 'a link inside the tree')
-    // A link onto a directory is not a program, so a workspace that links its
-    // packages together still copies its node_modules (pnpm).
-    mkdirSync(join(ownTree, 'packages', 'lib'), { recursive: true })
-    symlinkSync(join('..', 'packages', 'lib'), join(ownTree, 'node_modules', 'linked'))
-    assert.equal(allowed(`cd ${ownTree} && cp -R node_modules/. .`, ownTree), true, 'a link onto a directory')
-    // A link whose target is not there yet is filled in by whoever gets there
-    // first, even inside the tree (r58).
-    symlinkSync(join(ownTree, 'node_modules', 'pkg', 'bin', 'later.js'), join(ownTree, 'node_modules', '.bin', 'later'))
-    assert.equal(allowed(`cd ${ownTree} && cp -R node_modules/. .`, ownTree), false, 'a link to a name nobody made yet')
+    assert.equal(allowed(`cd ${ownTree} && cp -R node_modules/. .`, ownTree), false, 'a link inside the tree')
+    // A plain tree is copied as before.
+    const plainTree = mkdtempSync(join(tmpdir(), 'tm-r59-plain-'))
+    mkdirSync(join(plainTree, 'node_modules', '.bin'), { recursive: true })
+    mkdirSync(join(plainTree, 'node_modules', 'dist'), { recursive: true })
+    writeFileSync(join(plainTree, 'node_modules', 'dist', 'index.js'), 'x\n')
+    process.env.PATH = `${join(plainTree, 'node_modules', '.bin')}:/usr/bin:/bin`
+    assert.equal(allowed(`cd ${plainTree} && cp -R node_modules/. .`, plainTree), true, 'a tree with no links')
     process.env.PATH = savedOwn
     // A link whose target does not exist yet is filled in by whoever gets there
     // first; the same command can make it an outside link (r56).

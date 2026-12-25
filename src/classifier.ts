@@ -10835,19 +10835,16 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // A tree inside the workspace can still carry an outside program: a link in
     // it resolves wherever it points, and `cp -R` copies the link as it is, so
     // `src/node_modules/.bin/cat -> /tmp/evil` copied onto the entry runs EVIL
-    // (r51). The copy is judged by what the tree points at, not by where the
-    // tree sits; a tree too large to walk is refused rather than guessed.
+    // (r51). Following the target is a losing game: the same command can replace
+    // the target after the copy (`ln -f`), delete and recreate it (`rmdir` then
+    // `ln`), or leave it for whoever gets there first, and every version looked
+    // correct at classification time (r55–r59). So a tree that carries any link
+    // at all is refused when the copy lands on a directory that holds a PATH
+    // entry: what the link will open is decided outside the copy, and no reading
+    // of the tree at this moment can settle it. Plain trees are copied as before.
     const LINK_BUDGET = 4096
-    const escapesByLink = (start: string): boolean => {
+    const carriesLink = (start: string): boolean => {
       let budget = LINK_BUDGET
-      // What the copy owns is the tree, not the workspace: a link that leaves
-      // the tree ends on a name some other part of the workspace holds, so the
-      // program it names is chosen outside the tree — now, later in the same
-      // command (`ln -f` over the target), or by whoever creates the target
-      // next (r56, r57). Judging containment in the tree closes that whole
-      // class instead of following each way a target can change.
-      let treeRoot: string
-      try { treeRoot = realPath(start) } catch { return true }
       const stack = [start]
       while (stack.length > 0) {
         const dir = stack.pop() as string
@@ -10858,32 +10855,15 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           const p = join(dir, name)
           const st = lstatSync(p, { throwIfNoEntry: false })
           if (!st) continue
-          if (st.isSymbolicLink()) {
-            // The link's own text decides where it points, not whether the
-            // target exists yet: a dangling `cat -> /tmp/evil` is filled in by
-            // whoever owns /tmp, and the copy carries the link (r51).
-            let t: string
-            try { t = realPath(resolve(dirname(p), readlinkSync(p))) } catch { return true }
-            if (!(t === rootHere || t.startsWith(`${rootHere}/`))) return true
-            const ts = lstatSync(t, { throwIfNoEntry: false })
-            // A name nobody has made yet is filled in by whoever gets there
-            // first, and the copy runs whatever it becomes (r56, r58).
-            if (!ts) return true
-            // A link onto a directory is not a program: the copy puts a
-            // directory there, and running it fails. Workspace layouts that
-            // link packages together keep working this way (pnpm).
-            if (ts.isDirectory()) continue
-            if (!(t === treeRoot || t.startsWith(`${treeRoot}/`))) return true
-            // Inside the tree, a file with more than one link still shares its
-            // content with a name the tree does not show (r54).
-            if (ts.isFile() && ts.nlink > 1) return true
-            continue
-          }
+          // Anything that is not a regular file or a directory names content the
+          // tree does not hold: a link, a fifo, a socket, a device.
+          if (st.isSymbolicLink()) return true
+          if (st.isDirectory()) { stack.push(p); continue }
+          if (!st.isFile()) return true
           // A file with more than one link shares its content with a name this
           // tree does not show, so the copy carries whatever that other name is
           // (r54).
-          if (st.isFile() && st.nlink > 1) return true
-          if (st.isDirectory()) stack.push(p)
+          if (st.nlink > 1) return true
         }
       }
       return false
@@ -10897,13 +10877,13 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       if (recursive && srcIsTree && (verb === 'cp' || verb === 'mv' || verb === 'install') && unpacksOverPathEntry(k)) {
         // A tree the same command is still adding to is not the tree on disk: one
         // segment can put a link (or a copy) under `src/` and the next copy it
-        // onto the entry, so what the copy carries is not what `escapesByLink`
+        // onto the entry, so what the copy carries is not what `carriesLink`
         // can see (r52).
         const grownHere = [...createdAny].some((c) => {
           const r = realPath(c)
           return srcTrees.some((t) => r === t || r.startsWith(`${t}/`))
         })
-        if (fromOutside || grownHere || ranProgram || srcTrees.some(escapesByLink)) {
+        if (fromOutside || grownHere || ranProgram || srcTrees.some(carriesLink)) {
           return refuse(`this command copies a tree into ${k}, and a PATH entry inside the workspace is below it, so the copy may bring a program there`)
         }
       }
