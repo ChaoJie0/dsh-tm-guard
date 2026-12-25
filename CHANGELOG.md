@@ -462,9 +462,12 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
 ### Known limitations (0.3.0)
 - **A name an interpreter body assembles is not folded.** The gate folds the spellings a body writes out — escapes,
   `+`/`join`/`%s`/`chr()` concatenation, decimal and hex number lists, `fromCharCode`/`fromCodePoint`/`pack`/`format`/
-  `sprintf`/`'%c'`, `\N{…}` — and it does not evaluate the body. `String.fromCharCode(...[103,105,116])` and
-  `[103,105,116].map(String.fromCharCode).join('')` still start `git -c core.fsmonitor=…` and still write
-  `core.fsmonitor` into `.git/config` (measured on `924805f`, the twentieth review's N25). Recorded here rather than
+  `sprintf`/`'%c'`, `\N{…}` — and it does not evaluate the body. Inside a script the command runs,
+  `String.fromCharCode(...[103,105,116])` and `[103,105,116].map(c=>String.fromCharCode(c)).join('')` still run
+  `git config --local core.fsmonitor …` and still leave `fsmonitor = …` in `.git/config`, and both are allowed
+  (measured on `0b9103a`; the twentieth review's N25, re-measured after the twenty-first found the example had to be
+  the arrow form — a bare `map(String.fromCharCode)` passes the array index as a second argument and dies on a NUL
+  byte before git runs). Recorded here rather than
   fixed: closing this class by enumeration does not converge — twenty rounds each closed the spellings the previous
   round named and the next round produced an equivalent one. The boundary this release does guarantee is argv0-level:
   the program a segment names, the git sub-command ban, the write-landing walk, and the literal spellings listed above.
