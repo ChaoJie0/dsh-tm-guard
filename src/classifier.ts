@@ -10679,11 +10679,20 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       // where such an archive writes, so the segment is refused, not guessed.
       // `--strip-components` is left alone: it removes leading directories and
       // cannot produce an absolute path. `unzip -P` is a password, not a mode.
+      // bsdtar takes any unambiguous prefix of a long option, so `--absolute`,
+      // `--absolut` and `--trans` do what the full spelling does (r49).
+      const abbreviation = (a: string, full: string, least: number): boolean => {
+        if (!a.startsWith('--')) return false
+        const word = a.slice(2)
+        if (word === '') return false
+        return word.length >= least && full.startsWith(word)
+      }
       const renames = (a: string): boolean => {
         if (a === '--') return false
         if (verb === 'tar' || verb === 'bsdtar' || verb === 'gtar') {
-          return /^-[A-Za-z]*P/.test(a) || a === '--absolute-names' ||
-            /^(-s$|--transform|--xform)/.test(a)
+          return /^-[A-Za-z]*P/.test(a) || abbreviation(a, 'absolute-names', 3) ||
+            a === '-s' || abbreviation(a, 'transform', 4) ||
+            abbreviation(a, 'xform', 2)
         }
         if (verb === 'cpio') return a === '--absolute-filenames'
         if (/^7z/.test(verb)) return /^-spf/.test(a)

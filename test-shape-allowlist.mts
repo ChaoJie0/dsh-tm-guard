@@ -1077,6 +1077,11 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     assert.equal(allowed(`cd ${root} && tar --absolute-names -xzf /tmp/evil-abs.tar -C sub && cat x.txt`, root), false, 'the long spelling of -P')
     assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil-abs.tar -C sub --transform 's|^|/tmp/|'`, root), false, 'names the archive rewrites itself')
     assert.equal(allowed(`cd ${root} && tar xPf /tmp/evil-abs.tar -C sub && cat x.txt`, root), false, 'old-style mode letters')
+    // bsdtar resolves any unambiguous prefix of a long option, so the shorter
+    // spelling has to be refused with the full one (r49).
+    assert.equal(allowed(`cd ${root} && tar --absolute -xzf /tmp/evil-abs.tar -C sub && cat x.txt`, root), false, 'an abbreviated --absolute-names')
+    assert.equal(allowed(`cd ${root} && tar --absolut -xzf /tmp/evil-abs.tar -C sub && cat x.txt`, root), false, 'a shorter abbreviation')
+    assert.equal(allowed(`cd ${root} && tar --trans=s|a|/tmp/| -xzf /tmp/evil-abs.tar -C sub`, root), false, 'an abbreviated --transform')
     // Stripping leading components cannot produce an absolute name, and `unzip
     // -P` is a password, not a mode: both stay allowed (r48).
     assert.equal(allowed(`cd ${root} && tar -xzf pkg.tgz -C sub --strip-components=1`, root), true, 'stripping is not absolutising')
