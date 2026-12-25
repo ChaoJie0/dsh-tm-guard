@@ -10501,10 +10501,29 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // the next segment can run by its bare name. The inherited PATH is judged by
   // the file that is there (r42), so the file has to be refused at the write —
   // otherwise one line plants `node_modules/.bin/cat` and then runs `cat`.
+  // `/tmp` is a link to `/private/tmp` and `..` after a link lands somewhere
+  // else, so the target a command names is resolved through the part of it that
+  // exists before it is compared with the entry (`cd /tmp/x && tar -C
+  // ../x/work/node_modules/.bin` reaches the entry in a workspace at `/tmp/x`).
+  const realCache = new Map<string, string>()
+  const realPath = (p: string): string => {
+    const seen = realCache.get(p)
+    if (seen) return seen
+    const out = statSync(p, { throwIfNoEntry: false })
+      ? realpathSync(p)
+      : (dirname(p) === p ? p : join(realPath(dirname(p)), basename(p)))
+    realCache.set(p, out)
+    return out
+  }
   let pathDirs: string[] | null = null
   const plantsIntoPath = (k: string): boolean => {
-    const dirs = (pathDirs ??= inheritedWorkspacePathDirs(base, root))
-    return dirs.some((d) => k === d || k.startsWith(`${d}/`))
+    if (!k) return false
+    const dirs = (pathDirs ??= inheritedWorkspacePathDirs(base, root).map(realPath))
+    // No workspace entry on PATH (the ordinary shell, a plain npm script): the
+    // question does not arise, and no stat is spent on it.
+    if (dirs.length === 0) return false
+    const real = realPath(resolve(k))
+    return dirs.some((d) => real === d || real.startsWith(`${d}/`))
   }
   // Directories this command makes, as opposed to every name it creates: `ln`
   // and `cp` also record their destination, and reading that back as "a
@@ -10637,6 +10656,19 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // file (r24 N3). The directory it unpacks into counts as produced, so a
     // following `git` there is refused.
     if (extractsArchive(verb, rest)) {
+      // Every word of the segment, not only the ones the target parser knows:
+      // `-C ../work/node_modules/.bin` reaches an entry in a workspace above the
+      // directory the command moved into, whatever spelling gets it there (r43).
+      for (const a of rest) {
+        if (a === '--') continue
+        const word = a.startsWith('-')
+          ? a.replace(/^--?[A-Za-z-]+=?/, '')
+          : a.includes('=') && a.startsWith('--') ? a.slice(a.indexOf('=') + 1) : a
+        if (!word || word.startsWith('-')) continue
+        if (plantsIntoPath(resolve(base, word))) {
+          return refuse(`this command unpacks through ${word}, a PATH entry inside the workspace, so a later segment runs what it holds by its bare name`)
+        }
+      }
       for (const d of extractionTargets(rest, base, absKey, verb)) {
         // An archive unpacks whatever it holds, so the writing side has to judge
         // the directory it unpacks into as well: `tar -xzf evil.tgz -C

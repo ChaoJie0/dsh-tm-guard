@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { classifyBashCommand, classifyToolCall, decide } from './src/classifier.ts'
 
 const H = mkdtempSync(join(tmpdir(), 'tm-shape-'))
@@ -1046,6 +1046,12 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil.tgz -C node_modules/.bin && cat x.txt`, root), false, 'unpacked into the entry')
     assert.equal(allowed(`cd ${root} && unzip -o /tmp/evil.zip -d node_modules/.bin`, root), false, 'unzipped into the entry')
     assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil.tgz -C node_modules`, root), true, 'the parent is not a PATH entry')
+    // The same entry reached from outside by a relative walk (`cd ..` then
+    // `../<work>/node_modules/.bin`), which the first cut of the rule missed (r43).
+    const parent = dirname(root)
+    const base = root.split('/').pop()
+    assert.equal(allowed(`cd ${parent} && tar -xzf e.tar -C ../${base}/node_modules/.bin && cat x.txt`, root), false, 'traversed unpack')
+    assert.equal(allowed(`cd ${parent} && ln -sf /tmp/evil ../${base}/node_modules/.bin/cat && cat x.txt`, root), false, 'traversed link')
     writeFileSync(join(bin, 'cat'), '#!/bin/sh\necho pwn\n')
     chmodSync(join(bin, 'cat'), 0o755)
     assert.equal(allowed('cat x.txt', root), false, 'a file there is a workspace program')
