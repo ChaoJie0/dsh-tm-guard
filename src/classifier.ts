@@ -10672,6 +10672,27 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // file (r24 N3). The directory it unpacks into counts as produced, so a
     // following `git` there is refused.
     if (extractsArchive(verb, rest)) {
+      // An archive can carry member names that are absolute or rewritten to an
+      // absolute path, so the directory `-C` names is not where the files land:
+      // `tar -xPzf evil.tar -C sub` writes `<ws>/node_modules/.bin/cat` even
+      // though `sub` holds no PATH entry (r48 N1). Nothing in the text says
+      // where such an archive writes, so the segment is refused, not guessed.
+      // `--strip-components` is left alone: it removes leading directories and
+      // cannot produce an absolute path. `unzip -P` is a password, not a mode.
+      const renames = (a: string): boolean => {
+        if (a === '--') return false
+        if (verb === 'tar' || verb === 'bsdtar' || verb === 'gtar') {
+          return /^-[A-Za-z]*P/.test(a) || a === '--absolute-names' ||
+            /^(-s$|--transform|--xform)/.test(a)
+        }
+        if (verb === 'cpio') return a === '--absolute-filenames'
+        if (/^7z/.test(verb)) return /^-spf/.test(a)
+        return false
+      }
+      const unsets = rest.filter(renames)
+      if (unsets.length > 0) {
+        return refuse(`this command unpacks with ${unsets[0]}, which lets the archive's own member names decide where the files land, so the directory it writes is not settled by the text`)
+      }
       // Every word of the segment, not only the ones the target parser knows:
       // `-C ../work/node_modules/.bin` reaches an entry in a workspace above the
       // directory the command moved into, whatever spelling gets it there (r43).

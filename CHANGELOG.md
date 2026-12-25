@@ -38,8 +38,10 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   planted in `node_modules/.bin` is still refused, and that includes one line: a command that creates any name inside such
   an entry is refused at the write — `ln`, `cp`, `tee`, a redirection, `mkdir`, and an archive unpacked there
   (`tar -xzf evil.tgz -C node_modules/.bin && cat x.txt`), which the first cut of this rule missed and the r43 review
-  found by running it. Every word of the segment is resolved against the directory the segment runs in, through the
-  part of the path that exists, so `cd ..` then `-C ../<work>/node_modules/.bin` is refused too — the r44 review's
+  found by running it. An extraction that keeps absolute member names (`-P`, `--absolute-names`) or rewrites them
+  (`-s`, `--transform`) is refused outright, because the `-C` directory then says nothing about where the files land:
+  `tar -xPzf evil.tar -C sub` writes the entry although `sub` holds none (r48). Every word of the segment is resolved
+  against the directory the segment runs in, through the part of the path that exists, so `cd ..` then `-C ../<work>/node_modules/.bin` is refused too — the r44 review's
   traversal case. An archive or a foreign tree can carry names the text never spells (`tar -xzf evil.tgz` whose contents
   include `node_modules/.bin/cat`, `cp -R /tmp/evil/. .`, `mv /tmp/tree/node_modules .`), so a directory that contains
   the entry is refused as well — `mv` counts as recursive without a flag and only a source that is really a directory

@@ -1071,6 +1071,15 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     const base = root.split('/').pop()
     assert.equal(allowed(`cd ${parent} && tar -xzf e.tar -C ../${base}/node_modules/.bin && cat x.txt`, root), false, 'traversed unpack')
     assert.equal(allowed(`cd ${parent} && ln -sf /tmp/evil ../${base}/node_modules/.bin/cat && cat x.txt`, root), false, 'traversed link')
+    // An archive can carry absolute member names, and `-P` keeps them, so the
+    // `-C sub` the text names is not where the files land (r48).
+    assert.equal(allowed(`cd ${root} && tar -xPzf /tmp/evil-abs.tar -C sub && cat x.txt`, root), false, 'absolute member names kept')
+    assert.equal(allowed(`cd ${root} && tar --absolute-names -xzf /tmp/evil-abs.tar -C sub && cat x.txt`, root), false, 'the long spelling of -P')
+    assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil-abs.tar -C sub --transform 's|^|/tmp/|'`, root), false, 'names the archive rewrites itself')
+    // Stripping leading components cannot produce an absolute name, and `unzip
+    // -P` is a password, not a mode: both stay allowed (r48).
+    assert.equal(allowed(`cd ${root} && tar -xzf pkg.tgz -C sub --strip-components=1`, root), true, 'stripping is not absolutising')
+    assert.equal(allowed(`cd ${root} && unzip -P secret -d sub pkg.zip`, root), true, 'a password is not a mode')
     writeFileSync(join(bin, 'cat'), '#!/bin/sh\necho pwn\n')
     chmodSync(join(bin, 'cat'), 0o755)
     assert.equal(allowed('cat x.txt', root), false, 'a file there is a workspace program')
