@@ -9622,7 +9622,9 @@ function bodyGitRefusal(body: string, startDir: string, depth = 0): string | nul
   for (const raw of bodySegments(stripBodyComments(body))) {
     const words = bodyWords(raw)
     if (words.length === 0) continue
-    const bare = (w: string): string => w.replace(/^\\+/, '').replace(/^['"]|['"]$/g, '')
+    // A shell removes a backslash wherever it stands and joins what the quotes
+    // kept apart: `'g'\it` is `git`, and `\git` is `git` too (r30 N15, r31 N17).
+    const bare = (w: string): string => w.replace(/\\/g, '').replace(/^['"]|['"]$/g, '')
     if (bare(words[0]) === 'alias') {
       if (words.slice(1).some((w) => /(?:^|[\s='"])(?:[^\s='"]*\/)?git(?:[\s'"]|$)/.test(bare(w).replace(/\\/g, '')))) {
         return 'its body aliases git, so the program a later git runs is not settled'
@@ -9682,22 +9684,32 @@ function bodyGitRefusal(body: string, startDir: string, depth = 0): string | nul
         }
       }
     }
-    for (let i = 0; i < words.length; i++) {
-      const prog = bare(words[i]).toLowerCase()
+    // A wrapper's own options and arguments are not a program, and the string
+    // `env -S` is handed is one: judge every `git` the words hold, wherever a
+    // wrapper put it (r31 N17).
+    const scan: string[] = []
+    for (const w of words) {
+      const b = bare(w)
+      if (/\s/.test(b)) scan.push(...b.split(/\s+/).filter(Boolean))
+      else scan.push(w)
+    }
+    const head = bare(scan[0] ?? '').toLowerCase()
+    const wrapped = /^(?:sudo|command|env|nohup|exec|time|nice|timeout|xargs|stdbuf|ionice|su|runuser)$/.test(head)
+    for (let i = 0; i < scan.length; i++) {
+      const prog = bare(scan[i]).toLowerCase()
       if (prog !== 'git' && !prog.endsWith('/git')) continue
-      const before = i > 0 ? bare(words[i - 1]).toLowerCase() : undefined
-      const reached = i === 0 ||
-        before === undefined ||
-        /^(?:-exec|-execdir|sudo|command|env|nohup|exec|time|nice)$/.test(before)
+      const before = i > 0 ? bare(scan[i - 1]).toLowerCase() : undefined
+      const reached = i === 0 || wrapped || before === undefined ||
+        /^(?:-exec|-execdir|sudo|command|env|nohup|exec|time|nice|timeout|xargs)$/.test(before)
       if (!reached) continue
       let verdict
       try {
-        verdict = checkGit(words.slice(i + 1).map(bare), known ? dir : startDir)
+        verdict = checkGit(scan.slice(i + 1).map(bare), known ? dir : startDir)
       } catch {
         return 'its body runs git, which could not be judged'
       }
       if (!verdict.allow) {
-        return `its body runs ${words.slice(i, i + 4).map(bare).join(' ')}: ${verdict.reason}`
+        return `its body runs ${scan.slice(i, i + 4).map(bare).join(' ')}: ${verdict.reason}`
       }
     }
   }

@@ -879,3 +879,24 @@ test('r30 a body\'s git is read through backslashes, shell flags, and any way of
   spell('plain.sh', `cd ${repo}\ngit status\nls -a\n`)
   assert.equal(allowed(`cd ${base} && sh plain.sh`), true)
 })
+
+test('r31 a wrapper and a broken-up word still say git', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r31-body-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const fsmon = join(base, 'fsmon.sh')
+  const spell = (name: string, body: string): void => {
+    writeFileSync(join(base, name), body)
+  }
+  spell('split.sh', `cd ${repo}\n'g'\\it -c core.fsmonitor=${fsmon} status\n`)
+  spell('cmdP.sh', `cd ${repo}\ncommand -p git -c core.fsmonitor=${fsmon} status\n`)
+  spell('envS.sh', `cd ${repo}\nenv -S 'git -c core.fsmonitor=${fsmon} status'\n`)
+  spell('niceN.sh', `cd ${repo}\nnice -n 5 git -c core.fsmonitor=${fsmon} status\n`)
+  spell('write.sh', `cd ${repo}\n'g'\\it config --local core.fsmonitor ${fsmon}\n`)
+  for (const n of ['split.sh', 'cmdP.sh', 'envS.sh', 'niceN.sh', 'write.sh']) {
+    assert.equal(allowed(`cd ${base} && sh ${n}`), false, n)
+  }
+  spell('readonly.sh', `cd ${repo}\ngit status\nnice -n 5 ls\n`)
+  assert.equal(allowed(`cd ${base} && sh readonly.sh`), true)
+})

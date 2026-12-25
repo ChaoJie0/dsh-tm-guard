@@ -86,7 +86,12 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   or `eval` found anywhere in a command is entered with the directory the body has reached, and while the directory is
   `.git` any mention of `config` in a command is refused. Measured after that: `node --test` 867 pass / 0 fail;
   `PERF_STRICT=1 node test-perf.mts` 2.40–2.41 ms/op at load average 7.01; the 45-command list unchanged at 20 allow /
-  25 deny.
+  25 deny. The r31 review then failed it once more, and it is fixed here: a word split by the shell (`'g'\it`) still
+  read as something other than `git`, and a wrapper carried the word past the reader — `command -p git`, `env -S 'git …'`,
+  `nice -n 5 git`, `timeout 5 git`. A backslash is now removed wherever it stands, the string a wrapper hands to a shell
+  is split into its words, and a command whose head is a wrapper is judged at every `git` it holds rather than only at
+  the first word. Measured after that: `node --test` 868 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.39 ms/op at
+  load average 11.41; the 45-command list unchanged at 20 allow / 25 deny.
 - **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
   twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
   link, the removal, the throw) and only partly the fourth — extraction targets were registered but not every spelling
