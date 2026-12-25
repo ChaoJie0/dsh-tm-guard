@@ -16,7 +16,7 @@
 
 import { basename, dirname, join, resolve } from 'node:path'
 import { checkShape } from './allowlist.ts'
-import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
 
 export type OpCategory =
   | 'read'
@@ -2522,6 +2522,62 @@ function collapseDotDot(p: string): string {
   return '/' + out.join('/')
 }
 
+const CWD_REAL_CACHE = new Map<string, string>()
+
+/** Protected files' identities, keyed `dev:ino`; refreshed at most once a minute. */
+let PROTECTED_INODES: Set<string> | null = null
+let PROTECTED_INODES_KEY = ''
+let PROTECTED_INODES_AT = 0
+
+function protectedInodes(denyReadPaths: string[]): Set<string> {
+  const key = denyReadPaths.join('\u0000')
+  const now = Date.now()
+  if (PROTECTED_INODES && key === PROTECTED_INODES_KEY && now - PROTECTED_INODES_AT < 60_000) {
+    return PROTECTED_INODES
+  }
+  const out = new Set<string>()
+  for (const d of denyReadPaths) {
+    try {
+      const st = statSync(d)
+      out.add(`${st.dev}:${st.ino}`)
+    } catch { /* a protected path that does not exist has no identity */ }
+  }
+  PROTECTED_INODES = out
+  PROTECTED_INODES_KEY = key
+  PROTECTED_INODES_AT = now
+  return out
+}
+
+/**
+ * A second name for a protected file carries the same inode: `ln ~/.ssh/id_rsa
+ * /w/link` leaves a plain file in the workspace that no path rule can attribute.
+ * Any read target with more than one link is compared by identity, not by name.
+ */
+function stripPrivate(p: string): string {
+  return p.startsWith('/private/') ? p.slice('/private'.length) : p
+}
+
+function hardLinkToProtected(abs: string, raw: string, denyReadPaths: string[]): boolean {
+  try {
+    const cwdRaw = ACTIVE_CWD ?? process.cwd()
+    let cwdReal = CWD_REAL_CACHE.get(cwdRaw)
+    if (cwdReal === undefined) {
+      cwdReal = realpathSync(cwdRaw).toLowerCase()
+      CWD_REAL_CACHE.set(cwdRaw, cwdReal)
+    }
+    // `/var` and `/private/var` are the same tree; the candidate arrives
+    // lowercased and may use either spelling, so compare on a common form.
+    const cand = stripPrivate(abs)
+    const home = stripPrivate(cwdReal)
+    if (cand !== home && !cand.startsWith(home + '/')) return false
+    const st = statSync(raw, { throwIfNoEntry: false }) ?? statSync(cand, { throwIfNoEntry: false })
+    if (!st || st.nlink < 2) return false
+    return protectedInodes(denyReadPaths).has(`${st.dev}:${st.ino}`)
+  } catch {
+    return false
+  }
+}
+
 function denyHitFor(paths: string[], denyReadPaths: string[]): string | null {
   if (denyReadPaths.length === 0) return null
   // Both sides are canonicalised: `$PWD`/`$(pwd)` expand to the realpath
@@ -2536,6 +2592,8 @@ function denyHitFor(paths: string[], denyReadPaths: string[]): string | null {
     for (const pref of prefixes) {
       if (abs === pref || abs.startsWith(pref + '/')) return p
     }
+    if (process.env.TM_DBG) console.error('[dh]', { p: String(p), abs: String(abs), rawn: String(shellToAbsolute(p, ACTIVE_CWD)), t: typeof shellToAbsolute(p, ACTIVE_CWD), cwd: ACTIVE_CWD })
+    if (hardLinkToProtected(abs, shellToAbsolute(p, ACTIVE_CWD), denyReadPaths)) return p
   }
   return null
 }
@@ -9654,7 +9712,7 @@ export function classifyBashCommand(
     // already a deny keeps its more precise category and reason; one that would
     // have been allowed must first match a program+argument shape on the list.
     if (process.env.TM_GUARD_MODE !== 'legacy' && isAllowableVerdict(result)) {
-      const shape = checkShapeGate(rawCommand)
+      const shape = checkShapeGate(rawCommand, ACTIVE_CWD ?? process.cwd())
       if (shape) return shape
     }
     return result
@@ -9723,7 +9781,10 @@ function makefileRefusal(deny: string[], file: string | null, dir = ACTIVE_CWD):
 const SHAPE_PREFIX_WORDS = new Set(['command', 'builtin', 'exec', 'nohup', 'time', 'stdbuf', 'nice'])
 
 /** Adjudicate every segment against the allow-list; return null when all pass. */
-function checkShapeGate(rawCommand: string): ClassifyResult | null {
+function checkShapeGate(rawCommand: string, baseDir: string): ClassifyResult | null {
+  // The directory a segment runs in decides which `git` hooks are consulted and
+  // which PATH entries shadow a program name, so `cd` is followed here too.
+  let base = baseDir
   for (const seg of shellSegments(rawCommand)) {
     if (/<<-?\s*['"]?[A-Za-z_]/.test(seg)) {
       return {
@@ -9751,7 +9812,19 @@ function checkShapeGate(rawCommand: string): ClassifyResult | null {
     if (i >= words.length) continue   // a bare assignment or redirection
     const verb = (words[i].split('/').pop() ?? '').toLowerCase()
     if (!verb) continue
-    const verdict = checkShape(verb, words.slice(i + 1))
+    const rest = words.slice(i + 1)
+    const verdict = checkShape(verb, rest, base)
+    if (verdict.allow && (verb === 'cd' || verb === 'pushd') && rest.length > 0) {
+      const target = rest[0]
+      if (!target.includes('$') && !/[*?[]/.test(target)) {
+        const abs = target.startsWith('~')
+          ? target.replace(/^~/, process.env.HOME ?? '')
+          : target
+        base = abs.startsWith('/') ? collapseDotDot(abs) : collapseDotDot(base + '/' + abs)
+      } else {
+        base = base   // an unresolvable target keeps the last known directory
+      }
+    }
     if (!verdict.allow) {
       return {
         category: 'unknown',

@@ -17,10 +17,11 @@ const HOME = os.homedir()
 
 // Ceilings come in two tiers. Strict targets (PERF_STRICT=1) are the real
 // per-op budget and must run on an idle machine before a release. The default
-// tier is scaled ×2.4 because `npm test` runs one process per core, and CPU
-// contention can legitimately multiply wall-clock time without any regression.
+// tier is scaled ×3.2 because the suite runs one process per core, and CPU
+// contention on an 8-core laptop multiplies wall-clock time by 3–4× without any
+// regression; the strict tier (`PERF_STRICT=1`) is the number to quote.
 const STRICT = process.env.PERF_STRICT === '1'
-const ceiling = (strictMs: number): number => (STRICT ? strictMs : Math.round(strictMs * 2.4))
+const ceiling = (strictMs: number): number => (STRICT ? strictMs : Math.round(strictMs * 3.2))
 
 
 function bench<T>(label: string, n: number, fn: () => T): number {

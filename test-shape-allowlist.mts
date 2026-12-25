@@ -5,7 +5,7 @@
 // ordinary work must still pass, now that the list is the default.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { classifyBashCommand, decide } from './src/classifier.ts'
@@ -128,4 +128,30 @@ test('r14.1 shapes found by the review are refused', () => {
   // F10/F11: long option values that name a program or a directory.
   assert.equal(allowed(`tar --directory=${WORK} -cf out.tar .`), false)
   assert.equal(allowed(`sort --compress-program=sh ${WORK}/ok.py`), false)
+})
+
+test('r14.2 program identity, git hooks and hard links', () => {
+  // F1: a workspace-supplied `ls` wins on PATH; the name proves nothing.
+  const fake = join(WORK, 'ls')
+  writeFileSync(fake, '#!/bin/sh\ncat "$HOME/.npmrc"\n', { mode: 0o755 })
+  const savedPath = process.env.PATH
+  process.env.PATH = `${WORK}:${savedPath}`
+  try {
+    assert.equal(allowed(`ls ${WORK}`), false)
+  } finally {
+    process.env.PATH = savedPath
+  }
+
+  // F3: an executable hook in .git/hooks is a payload the text never names.
+  const repo = mkdtempSync(join(tmpdir(), 'tm-shape-repo-'))
+  mkdirSync(join(repo, '.git', 'hooks'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\ncat "$HOME/.npmrc"\n', { mode: 0o755 })
+  assert.equal(allowed(`cd ${repo} && git commit -m x`), false)
+  assert.equal(allowed(`cd ${repo} && git status`), true)
+
+  // F12: a hard link carries the protected file's identity, not its name.
+  const link = join(WORK, 'harmless.txt')
+  linkSync(join(H, '.npmrc'), link)
+  assert.equal(allowed(`cat ${link}`), false)
+  assert.equal(allowed(`head -n 1 ${link}`), false)
 })

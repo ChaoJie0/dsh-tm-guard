@@ -14,6 +14,9 @@
  * member lists — is refused structurally rather than enumerated.
  */
 
+import { accessSync, constants, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, join, resolve } from 'node:path'
+
 export interface ShapeVerdict {
   allow: boolean
   reason?: string
@@ -181,7 +184,7 @@ function checkShell(verb: string, args: string[]): ShapeVerdict {
   return ALLOW
 }
 
-function checkGit(args: string[]): ShapeVerdict {
+function checkGit(args: string[], base?: string): ShapeVerdict {
   if (hasFlag(args, '-c', '--exec-path', '--config-env')) {
     return deny('git -c/--exec-path injects configuration or code into the invocation')
   }
@@ -192,6 +195,10 @@ function checkGit(args: string[]): ShapeVerdict {
   }
   if (sub === 'remote' && !args.includes('-v') && !args.includes('--verbose')) {
     return deny('git remote without -v can rewrite the remote configuration')
+  }
+  if (base && GIT_HOOK_SUBCOMMANDS.has(sub)) {
+    const hook = gitHookRefusal(base)
+    if (hook !== null) return deny(`git ${sub}: ${hook}`)
   }
   if (sub === 'rebase' && args.some((a) => a === '--exec' || a.startsWith('--exec=') || /^-x/.test(a))) {
     return deny('git rebase --exec runs a shell command after each commit')
@@ -231,13 +238,134 @@ function checkArchive(verb: string, args: string[]): ShapeVerdict {
   return ALLOW
 }
 
+function inside(p: string, dir: string): boolean {
+  const a = p.replace(/\/+$/, '')
+  const b = dir.replace(/\/+$/, '')
+  return a === b || a.startsWith(b + '/')
+}
+
+/**
+ * A program is identified by where it resolves, not by its name. If the winner
+ * on PATH is a file inside the directory the command runs in, the workspace has
+ * written its own `ls` and the name proves nothing.
+ */
+const SHADOW_DIRS = new Map<string, { at: number; dirs: string[] }>()
+
+/** PATH entries that sit inside `base`: the only places a shadow can come from. */
+function shadowDirs(base: string): string[] {
+  const key = base + '\u0000' + (process.env.PATH ?? '')
+  const cached = SHADOW_DIRS.get(key)
+  if (cached && Date.now() - cached.at < 30_000) return cached.dirs
+  const baseLex = resolve(base)
+  const dirs = (process.env.PATH ?? '')
+    .split(':')
+    .filter(Boolean)
+    .map((d) => (isAbsolute(d) ? d : resolve(base, d)))
+    .filter((d) => inside(d, baseLex))
+  SHADOW_DIRS.set(key, { at: Date.now(), dirs })
+  return dirs
+}
+
+function shadowedProgram(word: string, base: string): string | null {
+  const dirs = shadowDirs(base)
+  if (dirs.length === 0 && !word.includes('/')) return null
+  // Cheap prefilter: a shadow can only come from a directory inside `base`
+  // (or a relative PATH entry, which resolves there). Everything else on PATH
+  // is system territory and needs no syscall.
+  const candidates = word.includes('/')
+    ? [isAbsolute(word) ? word : resolve(base, word)]
+    : dirs.map((d) => join(d, word))
+  if (candidates.length === 0) return null
+  let baseReal: string
+  try {
+    baseReal = realpathSync(resolve(base))
+  } catch {
+    return null
+  }
+  for (const c of candidates) {
+    try {
+      if (!statSync(c, { throwIfNoEntry: false })?.isFile()) continue
+      accessSync(c, constants.X_OK)
+      const real = realpathSync(c)
+      if (inside(real, baseReal)) return real
+    } catch { /* not a runnable candidate */ }
+  }
+  return null
+}
+
+/** Sub-commands that run hooks from the repository or from `core.hooksPath`. */
+const GIT_HOOK_SUBCOMMANDS = new Set([
+  'commit', 'merge', 'rebase', 'pull', 'checkout', 'switch', 'reset',
+  'cherry-pick', 'push', 'am', 'revert', 'gc',
+])
+
+function gitDirOf(base: string): string | null {
+  const dot = join(base, '.git')
+  const st = statSync(dot, { throwIfNoEntry: false })
+  if (!st) return null
+  if (st.isDirectory()) return dot
+  try {
+    const m = /gitdir:\s*(.+)/.exec(readFileSync(dot, 'utf8'))
+    if (!m) return null
+    const rel = m[1].trim()
+    return isAbsolute(rel) ? rel : resolve(base, rel)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Hooks are programs the repository supplies and git runs on its own:
+ * `commit`, `checkout`, `push` and friends execute `.git/hooks/*` before or
+ * after the operation. A hook that exists and is executable is a payload the
+ * command text never named, so the sub-command is refused.
+ */
+const HOOK_CACHE = new Map<string, { at: number; verdict: string | null }>()
+
+function gitHookRefusal(base: string): string | null {
+  const cached = HOOK_CACHE.get(base)
+  if (cached && Date.now() - cached.at < 30_000) return cached.verdict
+  const verdict = gitHookRefusalUncached(base)
+  HOOK_CACHE.set(base, { at: Date.now(), verdict })
+  return verdict
+}
+
+function gitHookRefusalUncached(base: string): string | null {
+  const dir = gitDirOf(base)
+  if (dir === null) return null
+  try {
+    const cfg = readFileSync(join(dir, 'config'), 'utf8')
+    if (/^\s*hooksPath\s*=\s*\S/m.test(cfg)) {
+      return 'the repository sets core.hooksPath, which runs a program outside the command text'
+    }
+  } catch { /* no config: default hooks directory */ }
+  try {
+    for (const name of readdirSync(join(dir, 'hooks'))) {
+      if (name.endsWith('.sample')) continue
+      const p = join(dir, 'hooks', name)
+      const st = statSync(p, { throwIfNoEntry: false })
+      if (!st?.isFile()) continue
+      try {
+        accessSync(p, constants.X_OK)
+        return `the repository installs a ${name} hook, which runs outside the command text`
+      } catch { /* not executable */ }
+    }
+  } catch { /* no hooks directory */ }
+  return null
+}
+
 /**
  * Decide one segment. `verb` is the basename of the program, `args` the words
  * after it, already unquoted. Unknown programs are refused: that is the point.
+ * `base` is the directory the segment runs in, when the caller knows it.
  */
-export function checkShape(verb: string, args: string[]): ShapeVerdict {
+export function checkShape(verb: string, args: string[], base?: string): ShapeVerdict {
   if (!verb) return deny('empty command segment')
   if (CWD_VERBS.has(verb)) return ALLOW
+  if (base) {
+    const shadow = shadowedProgram(verb, base)
+    if (shadow !== null) return deny(`${verb} resolves to ${shadow}, inside the directory being watched`)
+  }
   if (READ_VERBS.has(verb)) return checkRead(verb, args)
   if (WRITE_VERBS.has(verb)) return ALLOW
   if (INTERPRETERS.has(verb)) return checkInterpreter(verb, args)
@@ -245,7 +373,7 @@ export function checkShape(verb: string, args: string[]): ShapeVerdict {
     return deny(`${verb} sources a startup file (~/.zshenv) the command text does not name`)
   }
   if (SHELLS.has(verb)) return checkShell(verb, args)
-  if (verb === 'git') return checkGit(args)
+  if (verb === 'git') return checkGit(args, base)
   if (PACKAGE_VERBS.has(verb)) return checkPackage(verb, args)
   if (ARCHIVE_VERBS.has(verb)) return checkArchive(verb, args)
   return deny(`program ${verb} is not on the shape allow-list`)
