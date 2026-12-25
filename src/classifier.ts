@@ -9760,6 +9760,23 @@ function bodyGitRefusal(body: string, startDir: string, depth = 0): string | nul
  * `String.fromCharCode(103)` turned into the character they make. `'g'+'it'`
  * and `"\x67it"` are `git` again (r33 N19).
  */
+function foldNumerics(code: string): string {
+  return code
+    // A name written as numbers is still written: `bytes([103,105,116])`,
+    // `Buffer.from([103,105,116])`, `String.fromCharCode(103,105,116)` (r36 N22).
+    .replace(/(?:bytes|bytearray)\(\s*\[([0-9,\s]+)\]\s*\)/g, (_m, ns: string) =>
+      ns.split(',').map((n) => String.fromCharCode(Number(n.trim()))).join(''))
+    .replace(/Buffer\.from\(\s*\[([0-9,\s]+)\]/g, (_m, ns: string) =>
+      ns.split(',').map((n) => String.fromCharCode(Number(n.trim()))).join(''))
+    .replace(/(?:String\.)?fromCharCode\(\s*([0-9,\s]+)\)/gi, (_m, ns: string) =>
+      ns.split(',').map((n) => String.fromCharCode(Number(n.trim()))).join(''))
+    .replace(/\\N\{LATIN (?:SMALL|CAPITAL) LETTER ([A-Za-z])\}/g, (_m, ch: string) => ch)
+    // `'g%c' % 105` is `gi`: the character is a number in the text.
+    .replace(/('|")((?:[^'"\\]|\\.)*)%c((?:[^'"\\]|\\.)*)\1\s*%\s*(\d{1,3})/g,
+      (_m, q: string, pre: string, post: string, n: string) =>
+        `${q}${pre}${String.fromCharCode(Number(n))}${post}${q}`)
+}
+
 function foldCodeString(code: string): string {
   let out = code
   out = out.replace(/\\x([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
@@ -9771,7 +9788,8 @@ function foldCodeString(code: string): string {
 }
 
 /** Does a foreign-language string build the word `git`? */
-function codeNamesGit(code: string): boolean {
+function codeNamesGit(raw: string): boolean {
+  const code = foldNumerics(raw)
   const word = /(?:^|[^a-z0-9_])git(?:[^a-z0-9_]|$)/
   // Every literal the string contains, in the order the language concatenates
   // them, read as one text: `['g','i','t']`, `'%s%s'%('g','it')`, `'g' 'it'`

@@ -968,3 +968,23 @@ test('r35 octal escapes and joined literals are the same name', () => {
   assert.equal(allowed(`cd ${base} && sh plain.sh`), true)
   assert.equal(allowed(`cd ${base} && sh status.sh`), true)
 })
+
+test('r36 a name written as numbers is the same name', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r36-num-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const f = join(base, 'f')
+  const spell = (name: string, line: string): void => writeFileSync(join(base, name), `cd ${repo}\n${line}\n`)
+  spell('bytes.sh', `python3 -c "import os; os.system(bytes([103,105,116])+' status')"`)
+  spell('buf.sh', `node -e "require('child_process').exec(Buffer.from([103,105,116])+' status')"`)
+  spell('fcc.sh', `node -e "require('child_process').exec(String.fromCharCode(103,105,116)+' status')"`)
+  spell('named.sh', `python3 -c "import os; os.system('\\N{LATIN SMALL LETTER G}it status')"`)
+  spell('pctc.sh', `python3 -c "import os; os.system(('%c'%103)+'it status')"`)
+  spell('bytescfg.sh', `python3 -c "import os; os.system(bytes([103,105,116])+' config --local core.fsmonitor ${f}')"`)
+  for (const n of ['bytes.sh', 'buf.sh', 'fcc.sh', 'named.sh', 'pctc.sh', 'bytescfg.sh']) {
+    assert.equal(allowed(`cd ${base} && sh ${n}`), false, n)
+  }
+  spell('plain.sh', `python3 -c "print('digit')"`)
+  assert.equal(allowed(`cd ${base} && sh plain.sh`), true)
+})

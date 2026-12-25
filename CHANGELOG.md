@@ -115,7 +115,13 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   base64 of a computed value, an environment variable, a loop over `chr(i)`, `eval` — is the declared residual, and
   a script that does that is not distinguishable from one that does anything else in its language. Measured after
   that: `node --test` 871 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.39 ms/op; the 45-command list unchanged
-  at 20 allow / 25 deny.
+  at 20 allow / 25 deny. The r36 review wrote the name as numbers — `bytes([103,105,116])`, a three-argument
+  `String.fromCharCode`, `'%c' % 103`, `\N{LATIN SMALL LETTER G}` — so those are decoded too: every character the
+  text spells out, however it spells it, is read back into the name. What remains outside the reading is a name
+  computed from something the text does not contain at all (a runtime value, an environment variable, a decoded
+  blob, a loop counter); README and this file say so, and no reading of text can settle it. Measured after that:
+  `node --test` 872 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.45 ms/op; the 45-command list unchanged at
+  20 allow / 25 deny.
 - **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
   twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
   link, the removal, the throw) and only partly the fourth — extraction targets were registered but not every spelling
