@@ -762,3 +762,30 @@ test('r26 a glued extraction directory and a script body that names the file', (
   writeFileSync(clean, 'ls -la\n')
   assert.equal(allowed(`cd ${base} && sh ${clean}`), true)
 })
+
+test('r27 a script body is read as the shell reads it, at any depth', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r27-script-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const evil = join(base, 'evil')
+  writeFileSync(evil, '[core]\n\tfsmonitor = "echo x"\n')
+  const spell = (name: string, body: string): void => {
+    writeFileSync(join(base, name), body)
+  }
+  spell('s1.sh', `cd ${repo}\ncp ${evil} .git//config\ngit status\n`)
+  spell('s2.sh', `cd ${repo}\ncp ${evil} .GIT/CONFIG\ngit status\n`)
+  spell('s3.sh', `cd ${repo}\ncp ${evil} ".git"/"config"\ngit status\n`)
+  spell('s4.sh', `cd ${repo}\ncp ${evil} .git/./config\ngit status\n`)
+  for (const n of ['s1.sh', 's2.sh', 's3.sh', 's4.sh']) {
+    assert.equal(allowed(`cd ${base} && sh ${n}`), false, n)
+  }
+  // the file the text names says nothing; the one it runs does
+  spell('inner.sh', `cd ${repo}\ncp ${evil} .git/config\ngit status\n`)
+  spell('outer.sh', 'bash inner.sh\n')
+  assert.equal(allowed(`cd ${base} && bash outer.sh`), false)
+  assert.equal(allowed(`cd ${base} && bash < outer.sh`), false)
+  // a script that names no configuration file still runs
+  spell('clean.sh', 'ls -la\n')
+  assert.equal(allowed(`cd ${base} && sh clean.sh`), true)
+})

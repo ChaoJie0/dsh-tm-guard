@@ -46,7 +46,19 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tee .git/config < evil` wrote the file and were allowed; and a **script body** is not adjudicated by the shape gate,
   so `sh write.sh` whose body does `cp evil .git/config; git status` ran it — a body that names a git configuration file
   is now refused at the script scan, whatever interpreter runs it. Measured after those three: `node --test` 863 pass /
-  0 fail; `PERF_STRICT=1 node test-perf.mts` 2.44–2.48 ms/op at load average 5.5–8.4.
+  0 fail; `PERF_STRICT=1 node test-perf.mts` 2.44–2.48 ms/op at load average 5.5–8.4. The r27 review then failed that
+  script rule in two places, both fixed here: the body was compared **as written**, so `.git//config`, `.git/./config`,
+  `".git"/"config"` and `.GIT/CONFIG` (the same file to the shell and to an APFS volume) were not seen, and only the body
+  of the file the text named was read, so `bash outer.sh` whose `outer.sh` runs `inner.sh` stopped at `outer.sh`. The
+  body is now folded the way the filesystem folds a name — quotes and whitespace removed, `.` components and repeated
+  slashes collapsed, case folded — and the scripts a body names are followed up to four levels. A body that computes
+  either name at runtime is the residual every runtime-built target shares. Measured after that: `node --test` 864
+  pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.45–2.88 ms/op at load average 5.6–10.8 (Spotlight indexing the
+  fixture tree during the run — the same build read 2.45 at load 5.6 and 2.88 at load 7.9), which is above the 2.5
+  ceiling on this host at that load and is stated rather than smoothed; the r27 reviewer read 1.246 ms/op standalone at
+  load 5.20 on the same machine. Also corrected in this entry after that review: the README claims about git now say
+  "in the command text" and "or the body of a script whose name the text spells out", because a body the text cannot
+  name is not seen — the same residual, stated instead of implied.
 - **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
   twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
   link, the removal, the throw) and only partly the fourth — extraction targets were registered but not every spelling
