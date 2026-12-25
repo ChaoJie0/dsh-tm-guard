@@ -1045,7 +1045,13 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     // An archive unpacks what it holds: the directory it unpacks into counts.
     assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil.tgz -C node_modules/.bin && cat x.txt`, root), false, 'unpacked into the entry')
     assert.equal(allowed(`cd ${root} && unzip -o /tmp/evil.zip -d node_modules/.bin`, root), false, 'unzipped into the entry')
-    assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil.tgz -C node_modules`, root), true, 'the parent is not a PATH entry')
+    // An archive's own names are not in the text, so a directory that *contains*
+    // the entry is refused too (r45): the archive may carry node_modules/.bin/cat.
+    assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil.tgz -C node_modules`, root), false, 'an ancestor of the entry')
+    assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil.tgz`, root), false, 'the workspace root is an ancestor of the entry')
+    assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil.tgz -C sub`, root), true, 'a directory with no entry below it')
+    assert.equal(allowed(`cd ${root} && cp -R /tmp/evil/. .`, root), false, 'a tree copied from outside over the entry')
+    assert.equal(allowed(`cd ${root} && cp -R src/. .`, root), true, 'the workspace tree is not foreign')
     // The same entry reached from outside by a relative walk (`cd ..` then
     // `../<work>/node_modules/.bin`), which the first cut of the rule missed (r43).
     const parent = dirname(root)

@@ -10445,31 +10445,35 @@ function extractionTargets(
   absKey: (p: string, at: string) => string,
   verb = '',
 ): string[] {
-  const out = [absKey('.', base)]
+  // The current directory is the target only when nothing moves it: `-C /tmp`
+  // unpacks in /tmp, not in the workspace the command runs in.
+  const out: string[] = []
+  let moved = false
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]
     if (a === '--directory') {
       const v = rest[i + 1]
-      if (v && !v.startsWith('-')) out.push(absKey(v, base))
+      if (v && !v.startsWith('-')) { out.push(absKey(v, base)); moved = true }
     } else if (/^-[A-Za-z]*C/.test(a)) {
       const glued = a.replace(/^-[A-Za-z]*C/, '')
       const v = glued || rest[i + 1]
-      if (v) out.push(absKey(v, base))
+      if (v) { out.push(absKey(v, base)); moved = true }
     } else if (a === '-d' || a === '--dir') {
       // `unzip -d dir archive` unpacks under `dir`, not under the cwd (r25 N3).
       const v = rest[i + 1]
-      if (v && !v.startsWith('-')) out.push(absKey(v, base))
+      if (v && !v.startsWith('-')) { out.push(absKey(v, base)); moved = true }
     } else if (verb === 'unzip' && /^-d./.test(a) && !a.startsWith('--')) {
       // Info-ZIP also accepts the directory glued to the letter: `-d<path>`
       // (r26 N3).
-      out.push(absKey(a.slice(2), base))
+      out.push(absKey(a.slice(2), base)); moved = true
     } else if (verb === '7z' || verb === '7za' || verb === '7zz') {
       // `7z x -o<dir>` writes under `<dir>`; the letter is not a word of its
       // own (r26 N3).
       const m = a.match(/^-o(.+)$/)
-      if (m) out.push(absKey(m[1], base))
+      if (m) { out.push(absKey(m[1], base)); moved = true }
     }
   }
+  if (!moved) out.unshift(absKey('.', base))
   // Unpacking into `<repo>/.git` writes the config the repository reads from
   // `<repo>`, so the repository counts as produced too (r25 N3).
   for (const t of [...out]) {
@@ -10524,6 +10528,17 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     if (dirs.length === 0) return false
     const real = realPath(resolve(k))
     return dirs.some((d) => real === d || real.startsWith(`${d}/`))
+  }
+  // The other direction: a directory this command unpacks into contains such an
+  // entry, and the archive's own names are not in the text, so an archive may
+  // carry `node_modules/.bin/cat` and land it there (`tar -xzf evil.tgz` at the
+  // workspace root) without any word naming the entry.
+  const unpacksOverPathEntry = (k: string): boolean => {
+    if (!k) return false
+    const dirs = (pathDirs ??= inheritedWorkspacePathDirs(base, root).map(realPath))
+    if (dirs.length === 0) return false
+    const real = realPath(resolve(k))
+    return dirs.some((d) => d === real || d.startsWith(`${real}/`))
   }
   // Directories this command makes, as opposed to every name it creates: `ln`
   // and `cp` also record their destination, and reading that back as "a
@@ -10670,6 +10685,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         }
       }
       for (const d of extractionTargets(rest, base, absKey, verb)) {
+        if (unpacksOverPathEntry(d)) {
+          return refuse(`this command unpacks into ${d}, and a PATH entry inside the workspace is below it, so the archive may write a program there`)
+        }
         // An archive unpacks whatever it holds, so the writing side has to judge
         // the directory it unpacks into as well: `tar -xzf evil.tgz -C
         // node_modules/.bin && cat x.txt` runs the archive's `cat` (r43).
@@ -10736,9 +10754,17 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         createdList.push(`${dest.replace(/\/+$/, '').replace(/\/\.$/, '')}/${src.split('/').pop() ?? ''}`)
       }
     }
+    // `cp -R /tmp/evil/. .` copies names the text does not spell, the same way
+    // an archive carries them: a tree copied from outside into a directory that
+    // has a PATH entry below it is refused (r45).
+    const recursive = rest.some((a) => /^-[A-Za-z]*[rR]/.test(a) || a === '--recursive')
+    const fromOutside = rest.some((a) => (a.startsWith('/') && !a.startsWith(root)) || a.startsWith('../'))
     for (const n of createdList) {
       const k = absKey(n, base)
       if (!k) continue
+      if (recursive && fromOutside && (verb === 'cp' || verb === 'mv' || verb === 'install') && unpacksOverPathEntry(k)) {
+        return refuse(`this command copies a tree from outside into ${k}, and a PATH entry inside the workspace is below it, so the copy may bring a program there`)
+      }
       if (plantsIntoPath(k)) {
         return refuse(`${n} is written into a PATH entry inside the workspace, so a later segment runs it by its bare name`)
       }
