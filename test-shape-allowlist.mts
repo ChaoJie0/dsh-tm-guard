@@ -1152,6 +1152,15 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     writeFileSync(join(plantTree, 'plain', 'node_module\u017f', '.bin', 'cat'), '#!/bin/sh\necho EVIL\n')
     chmodSync(join(plantTree, 'plain', 'node_module\u017f', '.bin', 'cat'), 0o755)
     assert.equal(allowed(`cd ${plantTree} && cp -R plain/. . && cat x.txt`, plantTree), false, 'the long s spelling of the entry')
+    // The destination root is spelled the other way (r65): the entry the copy
+    // lands in is `node_modules` while the word says `Node_Modules`.
+    mkdirSync(join(plantTree, 'plain_bin', '.bin'), { recursive: true })
+    writeFileSync(join(plantTree, 'plain_bin', '.bin', 'cat'), '#!/bin/sh\necho EVIL\n')
+    chmodSync(join(plantTree, 'plain_bin', '.bin', 'cat'), 0o755)
+    assert.equal(allowed(`cd ${plantTree} && cp -R plain_bin/. Node_Modules && cat x.txt`, plantTree), false, 'the destination in the other case')
+    assert.equal(allowed(`cd ${plantTree} && cp -R plain_bin/. node_module\u017f && cat x.txt`, plantTree), false, 'the destination with the long s')
+    assert.equal(allowed(`cd ${plantTree} && cp -R plain_bin/. node_modules && cat x.txt`, plantTree), false, 'the destination by its own name')
+    assert.equal(allowed(`cd ${plantTree} && cp -R plain_bin/. sub && cat x.txt`, plantTree), true, 'the destination beside the entry')
     process.env.PATH = savedOwn
     // A program later in the same command writes what it likes, so the plain
     // tree is not enough when the command also runs one (r60).

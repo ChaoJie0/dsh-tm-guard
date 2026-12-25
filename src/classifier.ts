@@ -10551,8 +10551,13 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     if (!k) return false
     const dirs = (pathDirs ??= inheritedWorkspacePathDirs(base, root).map(realPath))
     if (dirs.length === 0) return false
-    const real = realPath(resolve(k))
-    return dirs.some((d) => d === real || d.startsWith(`${real}/`))
+    // The destination may be spelled the other way too: `cp -R plain/.`
+    // `Node_Modules` lands on `node_modules` while the string differs (r65).
+    const real = foldCase(realPath(resolve(k)))
+    return dirs.some((d) => {
+      const f = foldCase(d)
+      return f === real || f.startsWith(`${real}/`)
+    })
   }
   // Directories this command makes, as opposed to every name it creates: `ln`
   // and `cp` also record their destination, and reading that back as "a
