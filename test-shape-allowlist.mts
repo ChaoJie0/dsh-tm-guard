@@ -988,3 +988,22 @@ test('r36 a name written as numbers is the same name', () => {
   spell('plain.sh', `python3 -c "print('digit')"`)
   assert.equal(allowed(`cd ${base} && sh plain.sh`), true)
 })
+
+test('r37 format, codePoint and pack spell the same name', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r37-fmt-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const f = join(base, 'f')
+  const spell = (name: string, line: string): void => writeFileSync(join(base, name), `cd ${repo}\n${line}\n`)
+  spell('fmtc.sh', `python3 -c "import os; os.system(format(103,'c')+'it status')"`)
+  spell('multic.sh', `python3 -c "import os; os.system('%c%c%c status' % (103,105,116))"`)
+  spell('cp.sh', `node -e "require('child_process').exec(String.fromCodePoint(103,105,116)+' status')"`)
+  spell('pack.sh', `perl -e 'system(pack("C",103)."it", "status")'`)
+  spell('fmtccfg.sh', `python3 -c "import os; os.system(format(103,'c')+'it config --local core.fsmonitor ${f}')"`)
+  for (const n of ['fmtc.sh', 'multic.sh', 'cp.sh', 'pack.sh', 'fmtccfg.sh']) {
+    assert.equal(allowed(`cd ${base} && sh ${n}`), false, n)
+  }
+  spell('plain.sh', `python3 -c "print('digit')"`)
+  assert.equal(allowed(`cd ${base} && sh plain.sh`), true)
+})

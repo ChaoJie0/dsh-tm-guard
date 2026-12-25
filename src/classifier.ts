@@ -9768,6 +9768,18 @@ function foldNumerics(code: string): string {
       ns.split(',').map((n) => String.fromCharCode(Number(n.trim()))).join(''))
     .replace(/Buffer\.from\(\s*\[([0-9,\s]+)\]/g, (_m, ns: string) =>
       ns.split(',').map((n) => String.fromCharCode(Number(n.trim()))).join(''))
+    .replace(/(?:String\.)?from(?:CharCode|CodePoint)\(\s*([0-9,\s]+)\)/gi, (_m, ns: string) =>
+      `'${ns.split(',').map((n) => String.fromCharCode(Number(n.trim()))).join('')}'`)
+    .replace(/pack\(\s*['"]?C\*?['"]?\s*,?\s*([0-9,\s]+)\)/g, (_m, ns: string) =>
+      `'${ns.split(',').map((n) => String.fromCharCode(Number(n.trim()))).join('')}'`)
+    .replace(/format\(\s*(\d{1,3})\s*,\s*['"]c['"]\s*\)/g, (_m, n: string) => `'${String.fromCharCode(Number(n))}'`)
+    .replace(/['"]\{:c\}['"]\.format\(\s*(\d{1,3})\s*\)/g, (_m, n: string) => `'${String.fromCharCode(Number(n))}'`)
+    .replace(/['"]((?:[^'"\\]|\\.)*%c(?:[^'"\\]|\\.)*)['"]\s*%\s*\(([0-9,\s]+)\)/g,
+      (_m, body: string, ns: string) => {
+        const nums = ns.split(',').map((n) => Number(n.trim()))
+        let k = 0
+        return `'${body.replace(/%c/g, () => String.fromCharCode(nums[k++] ?? 0))}'`
+      })
     .replace(/(?:String\.)?fromCharCode\(\s*([0-9,\s]+)\)/gi, (_m, ns: string) =>
       ns.split(',').map((n) => String.fromCharCode(Number(n.trim()))).join(''))
     .replace(/\\N\{LATIN (?:SMALL|CAPITAL) LETTER ([A-Za-z])\}/g, (_m, ch: string) => ch)
@@ -9794,15 +9806,14 @@ function codeNamesGit(raw: string): boolean {
   // Every literal the string contains, in the order the language concatenates
   // them, read as one text: `['g','i','t']`, `'%s%s'%('g','it')`, `'g' 'it'`
   // and `f"{'g'}it"` are all `git` (r35 N21).
-  const literals = [...code.matchAll(/'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g)]
+  const pieces = [...code.matchAll(/'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g)]
     .map((m) => m[1] ?? m[2] ?? '')
-    .join('')
-    .replace(/\\x([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/\\([0-7]{1,3})/g, (_m, o: string) => String.fromCharCode(parseInt(o, 8)))
-    .replace(/%(?:s|d|i|r|%)|\{\d*\}/g, '')
-    .replace(/\s+/g, ' ')
-    .toLowerCase()
-    .trim()
+  // Pieces joined across the syntax that separates them: `g` `.` `"it"` and
+  // `g` `,` `'it'` are `git` once quotes, spaces and joiners are gone (r37
+  // N23d — `pack("C",103)."it"`).
+  const glued = foldNumerics(code).replace(/['"\s+.,]/g, '')
+  const literalsTight = pieces.join('')
+  const literalsLoose = pieces.join(' ')
   // Two readings, because one is what the language joins and the other is
   // what it merely mentions: `'g'+'it'` is joined, `"git"` is a word apart.
   const joined = foldCodeString(code)
@@ -9812,7 +9823,23 @@ function codeNamesGit(raw: string): boolean {
     .replace(/(?:chr|String\.fromCharCode)\(\s*(\d{1,3})\s*\)/gi, (_m, d: string) => String.fromCharCode(Number(d)))
     .replace(/['"`\\]/g, ' ')
     .toLowerCase()
-  return word.test(joined) || word.test(apart) || word.test(literals)
+  const foldLiteral = (text: string): string =>
+    text
+      .replace(/\\x([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
+      .replace(/\\([0-7]{1,3})/g, (_m, o: string) => String.fromCharCode(parseInt(o, 8)))
+      .replace(/%(?:s|d|i|r|%)|\{\d*\}/g, '')
+      .replace(/\s+/g, ' ')
+      .toLowerCase()
+      .trim()
+  return (
+    word.test(joined) ||
+    word.test(apart) ||
+    word.test(foldLiteral(literalsTight)) ||
+    word.test(foldLiteral(literalsLoose)) ||
+    // In the glued reading only the left edge still means anything: what
+    // follows may be the next word of the argument list (`git` `,` `status`).
+    /(?:^|[^a-z0-9_])git/.test(glued.toLowerCase())
+  )
 }
 
 /** Scripts an interpreter runs as a file, not as a `-c` string. */

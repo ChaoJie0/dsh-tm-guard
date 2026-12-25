@@ -121,6 +121,12 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   computed from something the text does not contain at all (a runtime value, an environment variable, a decoded
   blob, a loop counter); README and this file say so, and no reading of text can settle it. Measured after that:
   `node --test` 872 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.45 ms/op; the 45-command list unchanged at
+  20 allow / 25 deny. The r37 review then wrote the name with `format(103,'c')`, a `%c%c%c` tuple,
+  `String.fromCodePoint`, and Perl's `pack("C",103)` — all numbers still in the text. Those are decoded now, and the
+  folded pieces are also read glued to whatever the syntax separates them from, which is what `"g" . "it"` is. The
+  residual is unchanged and is the whole of it: a name a body computes from something that is not written in it. Any
+  spelling the gate does not fold is that residual, not a promise of completeness. Measured after that:
+  `node --test` 873 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.42 ms/op; the 45-command list unchanged at
   20 allow / 25 deny.
 - **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
   twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
