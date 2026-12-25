@@ -24,12 +24,20 @@ const STRICT = process.env.PERF_STRICT === '1'
 const ceiling = (strictMs: number): number => (STRICT ? strictMs : Math.round(strictMs * 3.2))
 
 
+// The budget is CPU time per op, not wall clock: `npm test` runs one process
+// per core, and on a loaded laptop wall clock multiplies by 3-4x with no
+// regression (the release gate failed 1/792 that way while the same binary ran
+// at 2.43 ms/op alone). CPU time measures the gate, not the machine; wall clock
+// is still printed next to it.
 function bench<T>(label: string, n: number, fn: () => T): number {
+  const c0 = process.cpuUsage()
   const t0 = performance.now()
   for (let i = 0; i < n; i++) fn()
   const ms = performance.now() - t0
-  console.log(`  [perf] ${label}: ${n} ops in ${ms.toFixed(1)}ms = ${(ms / n).toFixed(3)}ms/op`)
-  return ms
+  const cpu = process.cpuUsage(c0)
+  const cpuMs = (cpu.user + cpu.system) / 1000
+  console.log(`  [perf] ${label}: ${n} ops in ${ms.toFixed(1)}ms wall / ${cpuMs.toFixed(1)}ms cpu = ${(cpuMs / n).toFixed(3)}ms/op`)
+  return cpuMs
 }
 
 const COMMANDS = [

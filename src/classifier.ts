@@ -15,7 +15,7 @@
  */
 
 import { basename, dirname, join, resolve } from 'node:path'
-import { SYSTEM_PATH_DIRS, checkAssignments, checkGit, checkShape, createdByRedirect, createdNames, pathAssignment, trustedSystemDir } from './allowlist.ts'
+import { SYSTEM_PATH_DIRS, checkAssignments, checkGit, checkShape, createdByRedirect, createdNames, inheritedWorkspacePathDirs, pathAssignment, trustedSystemDir } from './allowlist.ts'
 import { closeSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
 
 export type OpCategory =
@@ -10497,6 +10497,15 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // invisible to it; the text itself still names both halves (r15 RC2).
   const createdExec = new Set<string>()
   const createdAny = new Set<string>()
+  // A name written into a PATH entry that sits inside the workspace is a program
+  // the next segment can run by its bare name. The inherited PATH is judged by
+  // the file that is there (r42), so the file has to be refused at the write —
+  // otherwise one line plants `node_modules/.bin/cat` and then runs `cat`.
+  let pathDirs: string[] | null = null
+  const plantsIntoPath = (k: string): boolean => {
+    const dirs = (pathDirs ??= inheritedWorkspacePathDirs(base, root))
+    return dirs.some((d) => k === d || k.startsWith(`${d}/`))
+  }
   // Directories this command makes, as opposed to every name it creates: `ln`
   // and `cp` also record their destination, and reading that back as "a
   // directory that exists" made the destination of a link look like a parent
@@ -10691,6 +10700,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     for (const n of createdList) {
       const k = absKey(n, base)
       if (!k) continue
+      if (plantsIntoPath(k)) {
+        return refuse(`${n} is written into a PATH entry inside the workspace, so a later segment runs it by its bare name`)
+      }
       createdAny.add(k)
       if (verb === 'mkdir') madeDirs.add(k)
       const nst = statSync(k, { throwIfNoEntry: false })

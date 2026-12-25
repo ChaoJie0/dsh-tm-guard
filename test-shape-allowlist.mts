@@ -1039,6 +1039,9 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     process.env.PATH = `${bin}:/usr/bin:/bin`
     assert.equal(allowed('cat x.txt', root), true, 'empty entry does not win')
     assert.equal(allowed('git status', root), true, 'git is not in the entry either')
+    // The same line cannot plant the program and then run it by its bare name.
+    assert.equal(allowed(`cd ${root} && ln -s /tmp/evil node_modules/.bin/cat && cat x.txt`, root), false, 'planted link')
+    assert.equal(allowed(`cd ${root} && cp /tmp/evil node_modules/.bin/cat && cat x.txt`, root), false, 'planted copy')
     writeFileSync(join(bin, 'cat'), '#!/bin/sh\necho pwn\n')
     chmodSync(join(bin, 'cat'), 0o755)
     assert.equal(allowed('cat x.txt', root), false, 'a file there is a workspace program')

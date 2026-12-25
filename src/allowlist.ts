@@ -468,6 +468,10 @@ export function trustedSystemDir(dir: string): boolean {
   return true
 }
 
+export function inheritedWorkspacePathDirs(base: string, root: string): string[] {
+  return workspacePathDirs(process.env.PATH ?? '', base, root, false)
+}
+
 function workspaceProgram(
   word: string,
   base: string,
