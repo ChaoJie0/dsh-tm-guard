@@ -9715,7 +9715,9 @@ export function classifyBashCommand(
     // already a deny keeps its more precise category and reason; one that would
     // have been allowed must first match a program+argument shape on the list.
     if (process.env.TM_GUARD_MODE !== 'legacy' && isAllowableVerdict(result)) {
-      const shape = checkShapeGate(rawCommand, ACTIVE_CWD ?? process.cwd())
+      // The workspace root is fixed for the classification: `cd` moves the
+      // segment's directory, never the boundary a program may live in.
+      const shape = checkShapeGate(rawCommand, ACTIVE_CWD ?? process.cwd(), cwd ?? process.cwd())
       if (shape) return shape
     }
     return result
@@ -9784,7 +9786,7 @@ function makefileRefusal(deny: string[], file: string | null, dir = ACTIVE_CWD):
 const SHAPE_PREFIX_WORDS = new Set(['command', 'builtin', 'exec', 'nohup', 'time', 'stdbuf', 'nice'])
 
 /** Adjudicate every segment against the allow-list; return null when all pass. */
-function checkShapeGate(rawCommand: string, baseDir: string): ClassifyResult | null {
+function checkShapeGate(rawCommand: string, baseDir: string, root: string): ClassifyResult | null {
   // The directory a segment runs in decides which `git` hooks are consulted and
   // which PATH entries shadow a program name, so `cd` is followed here too.
   let base = baseDir
@@ -9877,7 +9879,7 @@ function checkShapeGate(rawCommand: string, baseDir: string): ClassifyResult | n
         }
       }
     }
-    const verdict = checkShape(verb, rest, base, word, pathAssignment(assigns) ?? undefined)
+    const verdict = checkShape(verb, rest, base, word, pathAssignment(assigns) ?? undefined, root)
     for (const n of createdNames(verb, rest)) {
       const k = absKey(n, base)
       if (!k) continue

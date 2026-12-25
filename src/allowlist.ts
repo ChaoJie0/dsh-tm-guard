@@ -14,7 +14,7 @@
  * member lists — is refused structurally rather than enumerated.
  */
 
-import { accessSync, constants, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
 export interface ShapeVerdict {
@@ -43,13 +43,6 @@ const WRITE_VERBS = new Set([
 
 /** Commands that move the shell: the caller keeps tracking the directory. */
 export const CWD_VERBS = new Set(['cd', 'pushd', 'popd'])
-
-const GIT_SUBCOMMANDS = new Set([
-  'status', 'diff', 'log', 'show', 'blame', 'add', 'commit', 'push', 'pull',
-  'fetch', 'branch', 'switch', 'checkout', 'stash', 'rev-parse', 'describe',
-  'tag', 'remote', 'ls-files', 'grep', 'shortlog', 'reflog', 'merge', 'rebase',
-  'cherry-pick', 'reset', 'restore', 'clean', 'init', 'clone',
-])
 
 const PACKAGE_VERBS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
 const PACKAGE_SUBCOMMANDS = new Set([
@@ -98,7 +91,13 @@ const ARCHIVE_BAD_LONG = [
  * value is invisible to the path gate, so it is refused; the spaced spelling
  * (`-C dir`) keeps the destination as its own token, where the gate sees it.
  */
-const ARCHIVE_BAD_SHORT = [/^-T/, /^-@/, /^-o/, /^-I/, /^-C[^-\s]/, /^-[A-Za-z]*[rR]$/]
+const ARCHIVE_BAD_SHORT = [
+  /^-T/, /^-@/, /^-o/, /^-C[^-\s]/, /^-[A-Za-z]*[rR]$/,
+  // Danger letters anywhere in a cluster: `tar -cT list`, `tar -cI prog`. `-C`
+  // (a destination) stays legal when separated, because the path gate sees the
+  // word; glued, the destination is hidden and the rule above refuses it.
+  /^-[A-Za-z]*[TIX]/, 
+]
 
 /**
  * A GNU long option may be abbreviated to any unambiguous prefix: `git rebase
@@ -157,6 +156,12 @@ function checkRead(verb: string, args: string[]): ShapeVerdict {
     }
     if (verb === 'sort' && hasFlag(args, '--compress-program', '--random-source')) {
       return deny('sort spawns a program named by a flag')
+    }
+    if (verb === 'sort' && args.some((a) => /^-o./.test(a))) {
+      return deny('sort -o<file> writes a file the read shape does not name')
+    }
+    if (verb === 'jq' && args.some((a) => /^-f./.test(a))) {
+      return deny('jq -f<file> runs a filter file the command text does not name')
     }
     if (verb === 'jq' && hasFlag(args, '-f', '--from-file')) return deny('jq -f runs a filter file')
     if (verb === 'yq' && hasFlag(args, '-e', '--expression')) return deny('yq evaluates an expression from a file')
@@ -235,21 +240,31 @@ function checkGit(args: string[], base?: string): ShapeVerdict {
   }
   const sub = args.find((a) => !a.startsWith('-'))
   if (sub === undefined) return deny('git without a subcommand has nothing verifiable to run')
-  if (!GIT_SUBCOMMANDS.has(sub)) {
+  // Repository-supplied programs are the whole problem: hooks, editors, the
+  // sequencer, fsmonitor, filters, external diff. No sub-command that can reach
+  // them is on the list, and the read-only ones still need a config that names
+  // no program (r16 RG4).
+  if (GIT_HOOK_SUBCOMMANDS.has(sub)) {
+    return deny(`git ${sub} runs repository-supplied programs (hooks, editors, filters) the command text does not name`)
+  }
+  if (!GIT_READ_SUBCOMMANDS.has(sub)) {
     return deny(`git ${sub} is not on the allow-list`)
   }
   if (sub === 'remote' && !args.includes('-v') && !args.includes('--verbose')) {
     return deny('git remote without -v can rewrite the remote configuration')
   }
-  if (base && GIT_HOOK_SUBCOMMANDS.has(sub)) {
-    const hook = gitHookRefusal(base)
-    if (hook !== null) return deny(`git ${sub}: ${hook}`)
-  }
-  if (sub === 'rebase' && (hasFlag(args, '--exec') || args.some((a) => /^-x/.test(a)))) {
-    return deny('git rebase --exec runs a shell command after each commit')
-  }
   if (sub === 'clean' && !args.some((a) => a === '-n' || a === '--dry-run')) {
     return deny('git clean deletes untracked files')
+  }
+  if (sub === 'grep' && args.some((a) => /^-O/.test(a) || a === '--open-files-in-pager' || a.startsWith('--open-files-in-pager='))) {
+    return deny('git grep -O opens a pager program named outside the command text')
+  }
+  if (base) {
+    const dir = gitDirOf(base)
+    if (dir !== null) {
+      const why = gitConfigRunsProgram(dir)
+      if (why !== null) return deny(`git ${sub}: ${why}`)
+    }
   }
   return ALLOW
 }
@@ -298,70 +313,150 @@ function inside(p: string, dir: string): boolean {
 }
 
 /**
- * A program is identified by where it resolves, not by its name. If the winner
- * on PATH is a file inside the directory the command runs in, the workspace has
- * written its own `ls` and the name proves nothing.
+ * A program is identified by where it lives, and the boundary is the protected
+ * workspace, not the directory the command happens to run in. A file the
+ * workspace supplies — written a moment ago, checked out, extracted, or a
+ * symlink to a system binary — is not the program the command text names, so it
+ * is refused. This is one rule instead of the name-set and PATH-winner
+ * heuristics the earlier rounds kept walking past (r16 RG1/RG2/RG3).
  *
- * `pathValue` is the PATH the segment actually runs with: a leading
- * `PATH=...` assignment replaces the inherited one, and judging the inherited
- * value instead is how r15 RC3 walked past a workspace `bin`.
+ * Interpreters receiving a script as an operand are unaffected: the program is
+ * still `node`/`bash` on the system PATH, and the script is scanned as a file.
  */
-const SHADOW_DIRS = new Map<string, { at: number; dirs: string[] }>()
+const PROGRAM_DIRS = new Map<string, { at: number; dirs: string[] }>()
 
-/** PATH entries that sit inside `base`: the only places a shadow can come from. */
-function shadowDirs(base: string, pathValue: string): string[] {
-  const key = `${base}\u0000${pathValue}`
-  const cached = SHADOW_DIRS.get(key)
-  if (cached && Date.now() - cached.at < 30_000) return cached.dirs
-  const baseLex = resolve(base)
-  const dirs = pathValue
-    .split(':')
-    .filter(Boolean)
-    .map((d) => (isAbsolute(d) ? d : resolve(base, d)))
-    .map((d) => d.replace(/\/+$/, ''))
-    .filter((d) => inside(d, baseLex) || inside(realpathOrSelf(d), realpathOrSelf(baseLex)))
-  SHADOW_DIRS.set(key, { at: Date.now(), dirs })
+/**
+ * realpath is one of the more expensive syscalls on macOS (every path crosses
+ * the /Users firmlink) and PATH here has 25 entries, most of them deep under
+ * Application Support, so resolving or even stat-ing them all on every command
+ * costs more than every other check combined. A directory's resolution is
+ * therefore cached against its own lstat identity: retargeting a link or
+ * replacing the directory changes inode or mtime and misses the cache.
+ */
+const REAL_DIR = new Map<string, string>()
+
+function realDirOf(p: string): string {
+  const st = lstatSync(p, { throwIfNoEntry: false })
+  if (!st) return p
+  const key = `${p}\u0000${st.ino}\u0000${st.mtimeMs}\u0000${st.size}`
+  const hit = REAL_DIR.get(key)
+  if (hit !== undefined) return hit
+  let real = p
+  try {
+    real = realpathSync(p)
+  } catch { /* keep the lexical path */ }
+  if (REAL_DIR.size > 256) REAL_DIR.clear()
+  REAL_DIR.set(key, real)
+  return real
+}
+
+/** Resolution of a file path: its directory's cached resolution plus its own
+ *  name, unless the file itself is a link (then only a real realpath will do). */
+function dirResolved(p: string): string {
+  const st = lstatSync(p, { throwIfNoEntry: false })
+  if (st?.isSymbolicLink()) {
+    try {
+      return realpathSync(p)
+    } catch {
+      return p
+    }
+  }
+  const i = p.lastIndexOf('/')
+  return i <= 0 ? p : `${realDirOf(p.slice(0, i))}/${p.slice(i + 1)}`
+}
+
+/**
+ * PATH entries that could supply a program out of the workspace, for one
+ * protected root. The inherited environment is examined once; an entry the
+ * command itself assigns is examined on the spot. A directory retargeted into
+ * the workspace after that first look is missed — the stated residual.
+ */
+const WORKSPACE_PATH_DIRS = new Map<string, string[]>()
+
+function workspacePathDirs(pathValue: string, base: string, root: string, assigned: boolean): string[] {
+  const key = `${root}\u0000${pathValue}`
+  const cached = WORKSPACE_PATH_DIRS.get(key)
+  if (cached && !assigned) return cached
+  const rootLex = resolve(root).toLowerCase()
+  const rootReal = realDirOf(resolve(root)).toLowerCase()
+  const dirs: string[] = []
+  for (const d of pathValue.split(':').filter(Boolean)) {
+    const abs = isAbsolute(d) ? d : resolve(base, d)
+    if (inside(abs.toLowerCase(), rootLex) || inside(realDirOf(abs).toLowerCase(), rootReal)) {
+      dirs.push(abs)
+    }
+  }
+  if (WORKSPACE_PATH_DIRS.size > 32) WORKSPACE_PATH_DIRS.clear()
+  WORKSPACE_PATH_DIRS.set(key, dirs)
   return dirs
 }
 
-function realpathOrSelf(p: string): string {
-  try {
-    return realpathSync(p)
-  } catch {
-    return p
+/**
+ * The path of the program the segment runs, when that program lives inside the
+ * workspace. `word` is the program word as typed.
+ */
+function workspaceProgram(
+  word: string,
+  base: string,
+  pathValue: string,
+  root: string,
+  pathAssigned: boolean,
+): string | null {
+  const rootLex = resolve(root).toLowerCase()
+  const rootReal = realDirOf(resolve(root)).toLowerCase()
+  if (word.includes('/')) {
+    // An explicit path is judged as written and as resolved: a symlink inside
+    // the workspace that points at /bin/sh is still a workspace file.
+    const abs = isAbsolute(word) ? word : resolve(base, word)
+    const low = abs.toLowerCase()
+    if (inside(low, rootLex) || inside(dirResolved(abs).toLowerCase(), rootReal)) return abs
+    return null
   }
-}
-
-function shadowedProgram(word: string, base: string, pathValue: string): string | null {
-  const dirs = shadowDirs(base, pathValue)
-  if (dirs.length === 0 && !word.includes('/')) return null
-  // Cheap prefilter: a shadow can only come from a directory inside `base`
-  // (or a relative PATH entry, which resolves there). Everything else on PATH
-  // is system territory and needs no syscall.
-  const candidates = word.includes('/')
-    ? [isAbsolute(word) ? word : resolve(base, word)]
-    : dirs.map((d) => join(d, word))
-  if (candidates.length === 0) return null
-  const baseReal = realpathOrSelf(resolve(base))
-  for (const c of candidates) {
-    try {
-      if (!statSync(c, { throwIfNoEntry: false })?.isFile()) continue
-      accessSync(c, constants.X_OK)
-      const real = realpathSync(c)
-      if (inside(real, baseReal) || inside(real.toLowerCase(), baseReal.toLowerCase())) return real
-    } catch { /* not a runnable candidate */ }
+  const suspects = workspacePathDirs(pathValue, base, root, pathAssigned)
+  if (suspects.length === 0) return null
+  // A suspect entry exists, so the search becomes the shell's, in PATH order:
+  // an earlier directory outside the workspace still wins.
+  for (const dir of pathValue.split(':').filter(Boolean).map((d) => (isAbsolute(d) ? d : resolve(base, d)))) {
+    const cand = join(dir, word)
+    if (!statSync(cand, { throwIfNoEntry: false })) continue
+    return suspects.includes(dir) ? cand : null
   }
   return null
 }
 
-/** Sub-commands that run hooks from the repository or from `core.hooksPath`. */
+/**
+ * Sub-commands that run repository-supplied programs: hooks, editors, the
+ * sequencer, the commit-message editor. They are refused outright. The rest run
+ * only in a repository whose configuration names no program at all.
+ */
 const GIT_HOOK_SUBCOMMANDS = new Set([
-  'commit', 'merge', 'rebase', 'pull', 'checkout', 'switch', 'reset',
-  'cherry-pick', 'push', 'am', 'revert', 'gc',
+  'commit', 'merge', 'rebase', 'pull', 'push', 'checkout', 'switch', 'reset',
+  'cherry-pick', 'am', 'revert', 'gc', 'clone', 'init', 'submodule',
+  'filter-branch', 'notes', 'bisect', 'worktree',
 ])
 
+/** Sub-commands that read the repository or stage content without running it. */
+const GIT_READ_SUBCOMMANDS = new Set([
+  'status', 'diff', 'log', 'show', 'blame', 'shortlog', 'reflog', 'rev-parse',
+  'describe', 'ls-files', 'grep', 'tag', 'branch', 'remote', 'stash', 'add',
+  'restore', 'rm', 'clean',
+])
+
+/** The repository a segment runs in: discovered upward, like git itself. */
+function gitRepoRoot(base: string): string | null {
+  let dir = resolve(base)
+  for (;;) {
+    if (statSync(join(dir, '.git'), { throwIfNoEntry: false })) return dir
+    const up = resolve(dir, '..')
+    if (up === dir) return null
+    dir = up
+  }
+}
+
 function gitDirOf(base: string): string | null {
-  const dot = join(base, '.git')
+  const root = gitRepoRoot(base)
+  if (root === null) return null
+  const dot = join(root, '.git')
   const st = statSync(dot, { throwIfNoEntry: false })
   if (!st) return null
   if (st.isDirectory()) return dot
@@ -369,7 +464,7 @@ function gitDirOf(base: string): string | null {
     const m = /gitdir:\s*(.+)/.exec(readFileSync(dot, 'utf8'))
     if (!m) return null
     const rel = m[1].trim()
-    return isAbsolute(rel) ? rel : resolve(base, rel)
+    return isAbsolute(rel) ? rel : resolve(root, rel)
   } catch {
     return null
   }
@@ -385,109 +480,83 @@ function gitCommonDirOf(dir: string): string | null {
   }
 }
 
-/** `core.hooksPath`, whatever its case and wherever the key sits. */
-function hooksPathIn(file: string, depth = 0): string | null {
-  if (depth > 3) return null
+/** Every config file git would read for this repository, in precedence order. */
+function gitConfigFiles(dir: string): string[] {
+  const files = [join(dir, 'config')]
+  const common = gitCommonDirOf(dir)
+  if (common !== null) {
+    files.push(join(common, 'config'))
+    files.push(join(common, 'config.worktree'))
+  }
+  files.push(join(dir, 'config.worktree'))
+  const home = process.env.HOME
+  if (home) {
+    files.push(join(process.env.XDG_CONFIG_HOME ?? join(home, '.config'), 'git', 'config'))
+    files.push(join(home, '.gitconfig'))
+  }
+  return files
+}
+
+/**
+ * Keys that make git run a program the command text does not name: hooks, the
+ * pager, the editors (commit message, sequence, interactive rebase), the
+ * fsmonitor daemon, external diff and textconv, clean/smudge filters, credential
+ * and ssh helpers, gpg, and any `!` alias. One match refuses the sub-command.
+ */
+const GIT_PROGRAM_KEY = /^\s*(?:hookspath|fsmonitor|pager|askpass|sshcommand|textconv|external|program|clean|smudge|process)\s*=/im
+const GIT_SHELL_ALIAS = /^\s*\[[^\]]*alias[^\]]*\][\s\S]*?^\s*[^\s=]+\s*=\s*!/im
+
+function gitConfigRunsProgram(dir: string, depth = 0): string | null {
+  const files = gitConfigFiles(dir)
+  const sig = files
+    .map((f) => {
+      const st = statSync(f, { throwIfNoEntry: false })
+      return st ? `${f}:${st.ino}:${st.mtimeMs}:${st.size}` : `${f}:-`
+    })
+    .join('|')
+  const hit = GIT_CONFIG_CACHE.get(dir)
+  if (hit && hit.sig === sig) return hit.why
+  let why: string | null = null
+  for (const file of files) {
+    why = gitConfigFileRunsProgram(file, 0)
+    if (why !== null) break
+  }
+  if (GIT_CONFIG_CACHE.size > 64) GIT_CONFIG_CACHE.clear()
+  GIT_CONFIG_CACHE.set(dir, { sig, why })
+  return why
+}
+
+const GIT_CONFIG_CACHE = new Map<string, { sig: string; why: string | null }>()
+
+/** One config file, and whatever it includes. */
+function gitConfigFileRunsProgram(file: string, depth: number): string | null {
+  if (depth > 3) return `${file} includes config past the depth this check follows`
   let text: string
   try {
     text = readFileSync(file, 'utf8')
   } catch {
     return null
   }
-  const m = /^\s*hookspath\s*=\s*(\S*)/im.exec(text)
-  if (m && m[1] !== '' && m[1] !== '""') return m[1]
-  // include / includeIf pull more config in: follow the literal paths.
+  const m = GIT_PROGRAM_KEY.exec(text)
+  if (m) return `${file} sets ${m[1]}, which runs a program outside the command text`
+  if (GIT_SHELL_ALIAS.test(text)) return `${file} defines a shell alias, which runs a program outside the command text`
+  // `include`/`includeIf` pull in more config; a relative path is resolved
+  // against the including file, and one that cannot be read refuses.
   for (const inc of text.matchAll(/^\s*path\s*=\s*(\S+)/gim)) {
-    const p = inc[1].replace(/^~(?=\/|$)/, process.env.HOME ?? '')
-    if (!isAbsolute(p)) continue
-    const nested = hooksPathIn(p, depth + 1)
+    const raw = inc[1].replace(/^~(?=\/|$)/, process.env.HOME ?? '')
+    const p = isAbsolute(raw) ? raw : resolve(dirnameOf(file), raw)
+    if (!statSync(p, { throwIfNoEntry: false })) {
+      return `${file} includes ${raw}, which cannot be resolved`
+    }
+    const nested = gitConfigFileRunsProgram(p, depth + 1)
     if (nested !== null) return nested
   }
   return null
 }
 
-function hookConfigFiles(dir: string): string[] {
-  const common = gitCommonDirOf(dir)
-  const files = [join(dir, 'config')]
-  if (common !== null) files.push(join(common, 'config'))
-  const home = process.env.HOME
-  if (home) {
-    files.push(join(home, '.gitconfig'))
-    files.push(join(process.env.XDG_CONFIG_HOME ?? join(home, '.config'), 'git', 'config'))
-  }
-  return files
-}
-
-function hookDirs(dir: string): string[] {
-  const out = [join(dir, 'hooks')]
-  const common = gitCommonDirOf(dir)
-  if (common !== null) out.push(join(common, 'hooks'))
-  return out
-}
-
-/**
- * Hooks are programs the repository supplies and git runs on its own:
- * `commit`, `checkout`, `push` and friends execute `.git/hooks/*` before or
- * after the operation. A hook that exists and is executable is a payload the
- * command text never named, so the sub-command is refused.
- *
- * Nothing here is cached: r15 installed a hook between two classifications and
- * the cached "no hooks" answer let the commit through.
- */
-const HOOK_CACHE = new Map<string, { sig: string; verdict: string | null }>()
-
-/**
- * A cache is only safe when it cannot outlive the state it describes: the key
- * carries the mtime/ctime/size of every file and directory consulted, so a hook
- * installed (or a config edited) between two classifications changes the key
- * instead of being masked by a stale "no hooks" answer (r15 RC5).
- */
-function hookSignature(dir: string): string {
-  const parts: string[] = []
-  for (const f of [...hookConfigFiles(dir), ...hookDirs(dir), join(dir, 'commondir')]) {
-    const st = statSync(f, { throwIfNoEntry: false })
-    parts.push(st ? `${f}:${st.mtimeMs}:${st.ctimeMs}:${st.size}` : `${f}:-`)
-  }
-  return parts.join('|')
-}
-
-function gitHookRefusal(base: string): string | null {
-  const dir = gitDirOf(base)
-  if (dir === null) return null
-  const sig = hookSignature(dir)
-  const cached = HOOK_CACHE.get(dir)
-  if (cached && cached.sig === sig) return cached.verdict
-  const verdict = gitHookRefusalUncached(dir)
-  if (HOOK_CACHE.size > 64) HOOK_CACHE.clear()
-  HOOK_CACHE.set(dir, { sig, verdict })
-  return verdict
-}
-
-function gitHookRefusalUncached(dir: string): string | null {
-  for (const file of hookConfigFiles(dir)) {
-    if (hooksPathIn(file) !== null) {
-      return 'the repository sets core.hooksPath, which runs a program outside the command text'
-    }
-  }
-  for (const hooks of hookDirs(dir)) {
-    let names: string[]
-    try {
-      names = readdirSync(hooks)
-    } catch {
-      continue
-    }
-    for (const name of names) {
-      if (name.endsWith('.sample')) continue
-      const p = join(hooks, name)
-      const st = statSync(p, { throwIfNoEntry: false })
-      if (!st?.isFile()) continue
-      try {
-        accessSync(p, constants.X_OK)
-        return `the repository installs a ${name} hook, which runs outside the command text`
-      } catch { /* not executable */ }
-    }
-  }
-  return null
+function dirnameOf(p: string): string {
+  const i = p.lastIndexOf('/')
+  return i <= 0 ? '/' : p.slice(0, i)
 }
 
 /**
@@ -502,14 +571,21 @@ export function checkShape(
   base?: string,
   programWord?: string,
   pathValue?: string,
+  root?: string,
 ): ShapeVerdict {
   if (!verb) return deny('empty command segment')
   if (CWD_VERBS.has(verb)) return ALLOW
-  if (base) {
-    // An explicit path (`./bin/cat`, `/w/bin/cat`) must be judged as written:
-    // reducing it to a basename first is how the r14 F1 form stayed open.
-    const shadow = shadowedProgram(programWord ?? verb, base, pathValue ?? process.env.PATH ?? '')
-    if (shadow !== null) return deny(`${verb} resolves to ${shadow}, inside the directory being watched`)
+  if (base && root) {
+    // A program that lives in the workspace is refused however it was written:
+    // explicit path, bare name on a PATH entry, symlink, or a file this command
+    // just created. Whether it existed at classification time is not the
+    // question — what will be there when it runs is unknowable.
+    const inherited = process.env.PATH ?? ''
+    const pathHere = pathValue ?? inherited
+    const inside_ = workspaceProgram(programWord ?? verb, base, pathHere, root, pathHere !== inherited)
+    if (inside_ !== null) {
+      return deny(`${verb} is ${inside_}, inside the workspace; the file that runs is not the program the text names`)
+    }
   }
   if (READ_VERBS.has(verb)) return checkRead(verb, args)
   if (WRITE_VERBS.has(verb)) return ALLOW

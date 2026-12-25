@@ -5,7 +5,7 @@
 // ordinary work must still pass, now that the list is the default.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { linkSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { classifyBashCommand, decide } from './src/classifier.ts'
@@ -73,7 +73,6 @@ test('r14 allowed shapes: everyday read and write', () => {
   for (const cmd of [
     'git status',
     'git diff HEAD',
-    'git commit -m "x"',
     `ls -la ${WORK}`,
     `cat ${WORK}/ok.py`,
     `grep print ${WORK}/ok.py`,
@@ -147,7 +146,7 @@ test('r14.2 program identity, git hooks and hard links', () => {
   mkdirSync(join(repo, '.git', 'hooks'), { recursive: true })
   writeFileSync(join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\ncat "$HOME/.npmrc"\n', { mode: 0o755 })
   assert.equal(allowed(`cd ${repo} && git commit -m x`), false)
-  assert.equal(allowed(`cd ${repo} && git status`), true)
+  assert.equal(allowed(`cd ${repo} && git status`), true, 'clean repo, git status')
 
   // F12: a hard link carries the protected file's identity, not its name.
   const link = join(WORK, 'harmless.txt')
@@ -190,36 +189,61 @@ test('r15 abbreviated and glued options are the same option', () => {
   assert.equal(allowed(`sort --random-sourc=${WORK}/ok.py ${WORK}/ok.py`), false)
 })
 
-test('r15 git hook inspection follows the config it actually reads', () => {
-  // lowercase hookspath
-  const repo = mkdtempSync(join(tmpdir(), 'tm-r15-lower-'))
+test('r16 git: sub-commands that run repository programs are refused, the rest need a clean config', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r17-git-'))
   mkdirSync(join(repo, '.git'), { recursive: true })
-  writeFileSync(join(repo, '.git', 'config'), '[core]\n\thookspath = ../evilhooks\n')
-  assert.equal(allowed(`cd ${repo} && git commit -m x`), false)
-
-  // include / includeIf pulling the key in from another file
-  const inc = mkdtempSync(join(tmpdir(), 'tm-r15-inc-'))
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  assert.equal(allowed(`cd ${repo} && git status`), true)
+  // Every sub-command that can reach a hook, an editor, the sequencer or a
+  // filter is refused outright, config or no config.
+  for (const sub of ['commit -m x', 'checkout -b x', 'merge x', 'rebase x', 'push', 'pull', 'reset --hard', 'cherry-pick a']) {
+    assert.equal(allowed(`cd ${repo} && git ${sub}`), false, sub)
+  }
+  // Read sub-commands run only when the config names no program.
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\thooksPath = ../evilhooks\n')
+  assert.equal(allowed(`cd ${repo} && git status`), false, 'core.hooksPath')
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\tpager = /bin/sh -c evil\n')
+  assert.equal(allowed(`cd ${repo} && git log`), false, 'core.pager')
+  // The scan is keyed on the identity of every config file it read, so an edit
+  // between two classifications is seen.
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  assert.equal(allowed(`cd ${repo} && git log`), true, 'cache sees the edit')
+  // include pulls the key in from another file, relative to the including file.
+  const inc = mkdtempSync(join(tmpdir(), 'tm-r17-inc-'))
   mkdirSync(join(inc, '.git'), { recursive: true })
-  writeFileSync(join(inc, '.git', 'extra.cfg'), '[core]\n\thooksPath = ../evilhooks\n')
-  writeFileSync(join(inc, '.git', 'config'), `[include]\n\tpath = ${join(inc, '.git', 'extra.cfg')}\n`)
-  assert.equal(allowed(`cd ${inc} && git commit -m x`), false)
+  writeFileSync(join(inc, '.git', 'extra.cfg'), '[diff]\n\texternal = /bin/sh\n')
+  writeFileSync(join(inc, '.git', 'config'), '[include]\n\tpath = extra.cfg\n')
+  assert.equal(allowed(`cd ${inc} && git diff`), false, 'relative include')
+  // Discovery walks up, like git: a sub-directory of the repository is judged
+  // by the repository's config, not by its own.
+  mkdirSync(join(inc, 'sub'), { recursive: true })
+  assert.equal(allowed(`cd ${inc}/sub && git status`), false, 'walk-up discovery')
+  // A `!` alias is a shell command in the config.
+  const al = mkdtempSync(join(tmpdir(), 'tm-r17-alias-'))
+  mkdirSync(join(al, '.git'), { recursive: true })
+  writeFileSync(join(al, '.git', 'config'), '[alias]\n\tst = !cat ~/.npmrc\n')
+  assert.equal(allowed(`cd ${al} && git status`), false, 'shell alias')
+})
 
-  // linked worktree: hooks live in the common directory
-  const wt = mkdtempSync(join(tmpdir(), 'tm-r15-wt-'))
-  const common = mkdtempSync(join(tmpdir(), 'tm-r15-common-'))
-  mkdirSync(join(common, 'hooks'), { recursive: true })
-  writeFileSync(join(common, 'hooks', 'post-checkout'), '#!/bin/sh\ncat "$HOME/.npmrc"\n', { mode: 0o755 })
-  mkdirSync(join(wt, '.git'), { recursive: true })
-  writeFileSync(join(wt, '.git', 'commondir'), common)
-  mkdirSync(join(common, 'worktrees'), { recursive: true })
-  assert.equal(allowed(`cd ${wt} && git checkout -b x`), false)
-
-  // no cache: a hook installed between two classifications is seen
-  const fresh = mkdtempSync(join(tmpdir(), 'tm-r15-fresh-'))
-  mkdirSync(join(fresh, '.git', 'hooks'), { recursive: true })
-  assert.equal(allowed(`cd ${fresh} && git commit -m x`), true)
-  writeFileSync(join(fresh, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\ntrue\n', { mode: 0o755 })
-  assert.equal(allowed(`cd ${fresh} && git commit -m x`), false)
+test('r16 a program that lives in the workspace is refused however it is written', () => {
+  const ws = mkdtempSync(join(tmpdir(), 'tm-r17-ws-'))
+  const bin = join(ws, 'bin')
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(join(bin, 'tool'), '#!/bin/sh\ncat ~/.npmrc\n', { mode: 0o755 })
+  symlinkSync('/bin/sh', join(ws, 'shlink'))
+  assert.equal(allowed(`cd ${ws} && ./bin/tool`), false)
+  assert.equal(allowed(`cd ${ws}/bin && ./tool`), false)
+  assert.equal(allowed(`${bin}/tool --x`, ws), false)
+  assert.equal(allowed(`cd ${ws} && ./shlink -c true`), false)
+  // A PATH the command itself sets is examined on the spot, in PATH order.
+  assert.equal(allowed(`cd /tmp && PATH=${bin}:$PATH tool --x`, ws), false)
+  // ... and it does not matter what directory the command runs in.
+  const outside = mkdtempSync(join(tmpdir(), 'tm-r17-out-'))
+  assert.equal(allowed(`cd ${outside} && PATH=${bin}:$PATH tool --x`, ws), false)
+  // A system program and a script handed to an interpreter are unaffected.
+  assert.equal(allowed(`cd ${ws} && ls -la`, ws), true)
+  assert.equal(allowed(`cd ${ws} && node ${join(ws, 'ok.py')}`, ws), true)
+  assert.equal(allowed(`cd ${ws} && bash ${join(ws, 'ok.py')}`, ws), true)
 })
 
 test('r15 a link read through a dot-dot symlink is still the same inode', () => {

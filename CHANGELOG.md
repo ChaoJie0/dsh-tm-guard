@@ -37,7 +37,9 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   the same code on a faster host, so quote the batch and the host, not a single number.
 - **Identity, PATH, hook config, option spelling and links, second pass (L5-b r15).**  The fifteenth review read the
   r14.2 allow-list through eight root-cause groups; every group was a form this module already claimed to refuse.
-  Closed: an explicit program path (`./bin/cat`, `/w/bin/cat`) was reduced to a basename before identity was checked and
+  This entry records what r15 changed, not a closed surface: the sixteenth review showed that each fix closed a
+  *spelling* and left the root cause open, and r16 replaces the rule (next entry). What r15 changed: an explicit
+  program path (`./bin/cat`, `/w/bin/cat`) was reduced to a basename before identity was checked and
   is now judged as written; the PATH a segment runs with is taken from its own `PATH=` assignment (including
   `bin:$PATH`) instead of the gate's environment; a login shell (`bash -l`, `sh --login`) and the assignment-borne code
   sources (`LESSOPEN`, `LESSCLOSE`, `BASH_ENV`, `NODE_OPTIONS`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG*`,
@@ -49,9 +51,36 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   between two classifications is seen; a read target with more than one link is compared by inode wherever it lives, and
   a `..` that crosses a symlink is resolved to the path the kernel lands on. Also refused: a program, script or hard
   link that this same command creates and then runs or reads, and any write into `.git/hooks`.
-  Residual, stated plainly: a file created in one tool call and executed in the next is outside what a pre-execution
-  text check can see — the gate classifies a command, not a program's history. The shape gate also costs about a third
-  more than the legacy classifier on the same batch, because the command text is parsed twice.
+  Residual as understood at r15: a file created in one tool call and executed in the next looked outside what a
+  pre-execution text check can see. r16 removed the need to know: a program that lives in the workspace is refused, so
+  the history question does not arise. The shape gate also costs about a third more than the legacy classifier on the
+  same batch, because the command text is parsed twice.
+- **The identity boundary is the workspace, not the working directory (L5-b r16).**  The sixteenth review executed
+  29 chains across seven root-cause groups and found that r15 had closed the naming of each carrier, not the carrier.
+  Three structural rules replace the name-set, PATH-winner and hook-inspection machinery:
+  1. **A program must live outside the protected workspace.** A segment is refused when its program resolves inside
+     the workspace however it is written — `./bin/tool`, `bin/tool`, an absolute path, a bare name on an assigned
+     `PATH=` entry, a symlink inside the workspace pointing at `/bin/sh`, or a file an earlier segment of the same
+     command created, copied, extracted, linked, `chmod +x`'d or `sort -o`'d. `cd -P` and a changed working directory
+     no longer move the boundary. Interpreters are unaffected (`node script.mjs`, `python3 tool.py`, `bash build.sh`),
+     because running the workspace's own code is the agent's job; the script is still scanned as a file.
+  2. **git runs only where the repository names no program.** Every sub-command that can reach repository code
+     (hooks, message editor, sequencer, pager, fsmonitor, clean/smudge filters, external diff, `!` alias) is refused
+     outright; the read and staging sub-commands need a config that sets none of those keys, discovered by walking up
+     to the repository root, across repo config, `config.worktree`, a linked worktree's common directory, `~/.gitconfig`,
+     `$XDG_CONFIG_HOME/git/config` and whatever they `include` (relative includes resolved against the including file).
+     The config scan is keyed on the inode/mtime/size of every file it read, so an edit between two classifications is
+     seen. The accepted cost: an agent cannot `git commit`.
+  3. **Short options are read as clusters.** `tar -cT`, `tar -cI`, `sort -o<file>` and `jq -f<file>` are refused in
+     every spelling, glued or spaced; `tar -C dir` stays legal because the destination stays a word the path gate sees.
+  Residuals, stated plainly: an **inherited** PATH entry is resolved once per protected root, so a directory retargeted
+  into the workspace afterwards is missed (an entry the command itself assigns is examined on the spot); a script that
+  computes its own targets at runtime is only scanned for literal sensitive paths; and the interpreter's module graph
+  (`PYTHONPATH=.` with a `sitecustomize.py`, `--require`) is not followed — the boundary is *which program runs*, not
+  *what the program does*, which is why the workspace's own scripts stay allowed. Perf gate on this host: 6.8 ms per
+  mixed 39-command batch (2.05 ms/op in the suite's own `PERF_STRICT` units before this change; the suite divides by
+  2000 over the whole batch, so quote the batch, not the unit). On the maintainer's own 45-command everyday probe the
+  refusal count went from 24 (r15) to 25 (r16) — not a labelled rate.
 - **Defaults flipped: safe shapes are listed, everything else is refused (L5-b r14).**  Thirteen reviews closed the
   individual carriers and the count kept rebounding (4 -> 12 -> 8 root-cause groups), because "deny what is known to be
   dangerous" has an inexhaustible complement.  r14 inverts the first decision: a command is allowed on shape only if its
