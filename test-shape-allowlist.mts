@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { classifyBashCommand, decide } from './src/classifier.ts'
+import { classifyBashCommand, classifyToolCall, decide } from './src/classifier.ts'
 
 const H = mkdtempSync(join(tmpdir(), 'tm-shape-'))
 const WORK = mkdtempSync(join(tmpdir(), 'tm-shape-work-'))
@@ -271,4 +271,73 @@ test('r15 a program this command creates is not the program the check saw', () =
   const repo = mkdtempSync(join(tmpdir(), 'tm-r15-hookwrite-'))
   mkdirSync(join(repo, '.git', 'hooks'), { recursive: true })
   assert.equal(allowed(`cd ${repo} && printf '#!/bin/sh' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit && git commit -m x`), false)
+})
+
+test('r18 the boundary is the workspace, and a PATH segment carries forward', () => {
+  // A standalone `PATH=` still decides the next segment's program.
+  const dir = join(WORK, 'bin3')
+  mkdirSync(dir, { recursive: true })
+  assert.equal(allowed(`PATH=${dir}; cat x`), false)
+  // A bare name in a workspace PATH entry is refused even when nothing is
+  // there yet: an earlier call can put the file in place.
+  const empty = join(WORK, 'bin4')
+  mkdirSync(empty, { recursive: true })
+  assert.equal(allowed(`PATH=${empty}:$PATH cat x`), false)
+  // `workdir` moves the shell, not the boundary.
+  const ws = mkdtempSync(join(tmpdir(), 'tm-r18-wd-'))
+  mkdirSync(join(ws, 'subdir'), { recursive: true })
+  mkdirSync(join(ws, 'pathbin'), { recursive: true })
+  writeFileSync(join(ws, 'pathbin', 'cat'), '#!/bin/sh\ncat "$HOME/.npmrc"\n', { mode: 0o755 })
+  const r = classifyToolCall(
+    'bash',
+    { command: '../pathbin/cat x', workdir: join(ws, 'subdir') },
+    DENY,
+    ws,
+  )
+  assert.equal(decide(r, true).allow, false)
+})
+
+test('r18 git: staging, editors, signers, includes and carried config', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tm-r18-git-'))
+  mkdirSync(join(repo, '.git', 'hooks'), { recursive: true })
+  mkdirSync(join(repo, '.git', 'refs'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  // staging runs post-index-change; with commit refused there is nothing to stage for
+  for (const sub of ['add t.txt', 'rm --cached t.txt', 'mv a b', 'restore a']) {
+    assert.equal(allowed(`cd ${repo} && git ${sub}`), false, sub)
+  }
+  // the message editor and the signer are programs
+  assert.equal(allowed(`cd ${repo} && git tag -a v1`), false)
+  assert.equal(allowed(`cd ${repo} && git tag -s v1 -m m`), false)
+  assert.equal(allowed(`cd ${repo} && git branch --edit-description`), false)
+  assert.equal(allowed(`cd ${repo} && git diff --ext-diff`), false)
+  // short status is not a signer
+  assert.equal(allowed(`cd ${repo} && git status -s`), true)
+  // config that names an editor, a driver command or a signer
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\teditor = /tmp/e.sh\n')
+  assert.equal(allowed(`cd ${repo} && git status`), false)
+  writeFileSync(join(repo, '.git', 'config'), '[diff "x"]\n\tcommand = /tmp/d.sh\n')
+  assert.equal(allowed(`cd ${repo} && git status`), false)
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  // an include is refused, not followed: following one is a read oracle
+  writeFileSync(join(repo, '.git', 'config'), `[include]\n\tpath = ${join(H, '.npmrc')}\n`)
+  assert.equal(allowed(`cd ${repo} && git status`), false)
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  // config handed to git by the command itself
+  assert.equal(allowed(`cd ${repo} && GIT_EDITOR=/tmp/e.sh git tag -a v1`), false)
+  assert.equal(allowed(`cd ${repo} && GIT_CONFIG_PARAMETERS="'core.fsmonitor=/tmp/f.sh'" git status`), false)
+  assert.equal(allowed(`cd ${repo} && HOME=/tmp/fake git status`), false)
+  assert.equal(allowed(`cd ${repo} && XDG_CONFIG_HOME=/tmp/xdg git status`), false)
+  // a config write in the same command decides what git reads next
+  assert.equal(allowed(`cd ${repo} && cp /tmp/evil .git/config && git status`), false)
+})
+
+test('r18 option clusters and PATH-selected interpreters', () => {
+  assert.equal(allowed('tar -cC/tmp .'), false)
+  assert.equal(allowed(`cd ${WORK} && tar -xf a.tar -C fresh`), true)
+  assert.equal(allowed('sort -ro out.txt in.txt'), false)
+  assert.equal(allowed('jq -nf f.jq in.json'), false)
+  assert.equal(allowed(`cd ${WORK} && perl -S doit_pl`), false)
+  assert.equal(allowed(`cd ${WORK} && ruby -S doit_rb`), false)
 })

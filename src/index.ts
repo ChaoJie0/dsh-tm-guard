@@ -1015,6 +1015,7 @@ export function apply(ctx: Context, rawConfig?: Partial<TmGuardConfig>) {
         toolName,
         args,
         config.denyReadPaths,
+        config.protectedPaths[0],
       )
 
       // Static egress scan: an interpreter (`python x.py`, `node x.js`,
@@ -1120,7 +1121,12 @@ export function apply(ctx: Context, rawConfig?: Partial<TmGuardConfig>) {
               // normalized body so `gzip -dc -I sh evil.gz` hidden behind
               // ≥2 backtick layers denies like tar at depth 1 does. A
               // benign nested body still classifies read and continues.
-              const deepCls = classifyBashCommand(norm, config.denyReadPaths)
+              const deepCls = classifyBashCommand(
+                norm,
+                config.denyReadPaths,
+                (args.cwd as string | undefined) ?? (args.workdir as string | undefined),
+                config.protectedPaths[0],
+              )
               if (deepCls.forceDeny ||
                   deepCls.category === 'unknown' ||
                   deepCls.category === 'network') {

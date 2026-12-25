@@ -9702,6 +9702,7 @@ export function classifyBashCommand(
   rawCommand: string,
   denyReadPaths: string[] = [],
   cwd?: string,
+  protectedRoot?: string,
 ): ClassifyResult {
   const prev = ACTIVE_CWD
   const prevCanon = CANON_PER_CALL
@@ -9717,7 +9718,10 @@ export function classifyBashCommand(
     if (process.env.TM_GUARD_MODE !== 'legacy' && isAllowableVerdict(result)) {
       // The workspace root is fixed for the classification: `cd` moves the
       // segment's directory, never the boundary a program may live in.
-      const shape = checkShapeGate(rawCommand, ACTIVE_CWD ?? process.cwd(), cwd ?? process.cwd())
+      // base: the directory the shell runs in. root: the protected workspace,
+      // which a `workdir` does not move — the boundary is the workspace, not
+      // the directory a single call happens to start in (r17 A15).
+      const shape = checkShapeGate(rawCommand, ACTIVE_CWD ?? process.cwd(), protectedRoot ?? cwd ?? process.cwd())
       if (shape) return shape
     }
     return result
@@ -9815,6 +9819,10 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     'bash', 'sh', 'dash', 'ksh', 'zsh', 'node', 'nodejs', 'python', 'python3',
     'ruby', 'perl', 'php', 'deno', 'bun', 'osascript', 'lua', 'tclsh',
   ])
+  // A `PATH=` segment stays in effect for the segments after it, exactly as in
+  // a shell; carrying it per segment let `PATH=bin && cat` pick up a workspace
+  // program (r17 A6).
+  let carriedPath: string | undefined
   for (const seg of shellSegments(rawCommand)) {
     if (/<<-?\s*['"]?[A-Za-z_]/.test(seg)) {
       return refuse('a here-document feeds a program whose body is outside the command text')
@@ -9840,6 +9848,8 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       break
     }
     for (const r of createdByRedirect(seg)) createdAny.add(absKey(r, base))
+    const segmentPath = pathAssignment(assigns)
+    if (segmentPath !== null && i >= words.length) carriedPath = segmentPath
     const assignVerdict = checkAssignments(assigns)
     if (!assignVerdict.allow) return refuse(assignVerdict.reason ?? 'an assignment loads code from outside the command text')
     if (i >= words.length) continue   // a bare assignment or redirection
@@ -9879,7 +9889,19 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         }
       }
     }
-    const verdict = checkShape(verb, rest, base, word, pathAssignment(assigns) ?? undefined, root)
+    if (segmentPath !== null) carriedPath = segmentPath
+    // A config write in this same command decides what git reads next: the text
+    // names both halves, so the git segment is refused (r17 B23).
+    if (verb === 'git' && [...createdAny].some((p) => /\/\.git\/(?:config|config\.worktree)$/.test(p))) {
+      return refuse('this command writes the repository configuration git would read next')
+    }
+    // A program this same command wrote or linked into place: the text names
+    // both halves, so the run half is refused (r17 A10).
+    const wordKey = absKey(word, base)
+    if (wordKey && (createdLink.has(wordKey) || createdExec.has(wordKey))) {
+      return refuse('this command creates the program it then runs')
+    }
+    const verdict = checkShape(verb, rest, base, word, segmentPath ?? carriedPath, root)
     for (const n of createdNames(verb, rest)) {
       const k = absKey(n, base)
       if (!k) continue
@@ -9887,7 +9909,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       if (verb === 'ln' && !rest.some((a) => a === '-s' || a === '--symbolic' || /^-[A-Za-z]*s/.test(a))) createdLink.add(k)
       if (verb === 'cp' || verb === 'mv' || verb === 'install') createdExec.add(k)
     }
-    if (verb === 'chmod' && /(?:^|[\s,])(?:[ugoa]*\+[rwxX]|[0-7]?[1357][0-7]?[0-7]?)/.test(rest.join(' '))) {
+    // Any spelling that grants execute counts, symbolic or octal: `chmod u=rwx`
+    // adds `x` just as `chmod +x` does (r17 A12).
+    if (verb === 'chmod' && /(?:^|[\s,])(?:[ugoa]*[+=][rwxXst]*x|[ugoa]*\+[rwxX]|[0-7]?[1357][0-7]?[0-7]?)/i.test(rest.join(' '))) {
       for (const n of createdNames(verb, rest)) createdExec.add(absKey(n, base))
     }
     if (verdict.allow && (verb === 'cd' || verb === 'pushd') && rest.length > 0) {
@@ -10333,6 +10357,7 @@ export function classifyToolCall(
   toolName: string,
   args: Record<string, unknown>,
   denyReadPaths: string[] = [],
+  protectedRoot?: string,
 ): ClassifyResult {
   try {
   const name = toolName.toLowerCase()
@@ -10346,8 +10371,11 @@ export function classifyToolCall(
       (args.cmd as string) ??
       (args.code as string) ??
       ''
-    const cwd = typeof args.cwd === 'string' && args.cwd ? args.cwd : undefined
-    return classifyBashCommand(cmd, denyReadPaths, cwd)
+    // The shell's directory may arrive as `cwd` or `workdir` depending on the
+    // host tool; both move the shell, so both must move the boundary (r17 A15).
+    const cwd = [args.cwd, args.workdir, args.dir]
+      .find((v): v is string => typeof v === 'string' && v !== '')
+    return classifyBashCommand(cmd, denyReadPaths, cwd, protectedRoot)
   }
 
   // Collect every plausible path/pattern value across the common host

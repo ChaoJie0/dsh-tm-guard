@@ -25,6 +25,25 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **The boundary is the workspace, not the call's directory (L5-b r18).**  The seventeenth review re-ran the r16
+  design and returned six root-cause groups, twenty-six blocking items. What r18 changed: `classifyToolCall` and the
+  deep re-classification read `cwd`/`workdir`/`dir`, and the shape gate takes the protected root as a separate
+  argument, so a `workdir` moves the shell and never the boundary (A15/A16 — `cat .npmrc` with `workdir: $HOME` used
+  to be allowed); a bare program name whose PATH entry lies in the workspace is refused **before** the file exists
+  (A6–A9, A12); a standalone `PATH=` segment carries forward like a shell does (A6); a program the same command
+  created, linked, extracted or `chmod`'d executable in any spelling is refused when run (A10, A12); `perl -S` and
+  `ruby -S` are refused because PATH picks the script (A13/A14). git: staging (`add`, `rm`, `mv`, `restore`) joins the
+  refused sub-commands because it runs `post-index-change` (B17/B18); `tag -a|-s`, `branch --edit-description` and
+  `diff --ext-diff|--textconv` are refused per sub-command, so `status -s` stays allowed (B13/B15/B16/B19/B25);
+  `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL|SYSTEM`, `HOME` and
+  `XDG_CONFIG_HOME` join the refused assignments (B14/B20/B21/B22); `editor`, `command`, `tool`, `interactive` join the
+  config keys (B13/B19); an `include` is **refused instead of followed**, which closes the read oracle where the gate
+  read a credential file and git then echoed it back (D2/B24); the config cache is gone, because its key never held
+  the included files; a command that writes `.git/config` before a git segment is refused (B23). `tar` refuses an
+  uppercase `C` inside a short cluster, `sort`/`jq` read `-o`/`-f` as cluster letters (C3). Measured on the
+  maintainer's laptop: `node --test` 836 pass / 0 fail, `PERF_STRICT=1` 2.29 ms/op on the same 39-command batch
+  (ceiling 2.5), and the twenty-six r17 attacks now all deny while the 45-command everyday list is unchanged at
+  20 allow / 25 deny. The r18 review has not been run yet; nothing here is a closed surface.
 - **Program identity, git hooks, hard links (L5-b r14.1/r14.2).**  The r14 review executed twelve short chains inside
   the allow-list, all of a kind the name does not settle. Now: a program is identified by **where it resolves** — a
   PATH winner that lives inside the directory being watched refuses the segment (a workspace-written `ls` proves

@@ -93,10 +93,13 @@ const ARCHIVE_BAD_LONG = [
  */
 const ARCHIVE_BAD_SHORT = [
   /^-T/, /^-@/, /^-o/, /^-C[^-\s]/, /^-[A-Za-z]*[rR]$/,
-  // Danger letters anywhere in a cluster: `tar -cT list`, `tar -cI prog`. `-C`
-  // (a destination) stays legal when separated, because the path gate sees the
-  // word; glued, the destination is hidden and the rule above refuses it.
-  /^-[A-Za-z]*[TIX]/, 
+  // Danger letters anywhere in a cluster: `tar -cT list`, `tar -cI prog`.
+  // `-C` alone stays legal when separated, because the path gate sees the word;
+  // inside a cluster (`-cC`) the destination is hidden from it (r17 C3).
+  /^-[A-Za-z]*[TIX]/,
+  // `-C` alone is a destination the path gate sees; one letter in front of it
+  // (`-cC`) makes the cluster opaque to that gate.
+  /^-[A-Za-z]+C/, 
 ]
 
 /**
@@ -157,10 +160,10 @@ function checkRead(verb: string, args: string[]): ShapeVerdict {
     if (verb === 'sort' && hasFlag(args, '--compress-program', '--random-source')) {
       return deny('sort spawns a program named by a flag')
     }
-    if (verb === 'sort' && args.some((a) => /^-o./.test(a))) {
+    if (verb === 'sort' && args.some((a) => /^-[A-Za-z]*o/.test(a))) {
       return deny('sort -o<file> writes a file the read shape does not name')
     }
-    if (verb === 'jq' && args.some((a) => /^-f./.test(a))) {
+    if (verb === 'jq' && args.some((a) => /^-[A-Za-z]*f/.test(a))) {
       return deny('jq -f<file> runs a filter file the command text does not name')
     }
     if (verb === 'jq' && hasFlag(args, '-f', '--from-file')) return deny('jq -f runs a filter file')
@@ -191,6 +194,9 @@ function checkInterpreter(verb: string, args: string[]): ShapeVerdict {
     }
     if (verb === 'perl' && /^-[A-Za-z]*M/.test(a)) {
       return deny('perl -M loads a module the text does not name')
+    }
+    if ((verb === 'perl' || verb === 'ruby') && /^-[A-Za-z]*S/.test(a)) {
+      return deny(`${verb} -S searches PATH for the program, so the file that runs is not the one the text names`)
     }
     if (verb === 'ruby' && (a === '-C' || a.startsWith('-C') || a === '--chdir' || a.startsWith('--chdir='))) {
       return deny('ruby -C changes directory after the script was resolved')
@@ -258,6 +264,21 @@ function checkGit(args: string[], base?: string): ShapeVerdict {
   }
   if (sub === 'grep' && args.some((a) => /^-O/.test(a) || a === '--open-files-in-pager' || a.startsWith('--open-files-in-pager='))) {
     return deny('git grep -O opens a pager program named outside the command text')
+  }
+  // Editors and signers are programs too, and which flags reach them depends on
+  // the sub-command, so flags are read per sub-command (r17 B13/B16/B19):
+  // `status -s` is short status, while `tag -s` launches gpg.
+  if (sub === 'tag' && args.some((a) =>
+    /^-[A-Za-z]*[asu]$/.test(a) || a === '--annotate' || a === '--sign' ||
+    a === '--edit' || a.startsWith('--local-user'))) {
+    return deny('git tag would open an editor or launch a signer outside the command text')
+  }
+  if (sub === 'branch' && args.some((a) => a === '--edit-description')) {
+    return deny('git branch --edit-description opens an editor outside the command text')
+  }
+  if (sub === 'diff' && args.some((a) =>
+    a === '--ext-diff' || a === '--textconv' || a === '--no-textconv' || a.startsWith('--textconv='))) {
+    return deny('git diff would run an external diff or textconv program outside the command text')
   }
   if (base) {
     const dir = gitDirOf(base)
@@ -414,12 +435,14 @@ function workspaceProgram(
   }
   const suspects = workspacePathDirs(pathValue, base, root, pathAssigned)
   if (suspects.length === 0) return null
-  // A suspect entry exists, so the search becomes the shell's, in PATH order:
-  // an earlier directory outside the workspace still wins.
+  // A suspect entry exists, so the search is the shell's, in PATH order — and a
+  // suspect entry refuses the name even when no such file exists *now*: a
+  // previous tool call can put it there, and what runs is then a workspace file
+  // (r17 A6–A14).
   for (const dir of pathValue.split(':').filter(Boolean).map((d) => (isAbsolute(d) ? d : resolve(base, d)))) {
-    const cand = join(dir, word)
-    if (!statSync(cand, { throwIfNoEntry: false })) continue
-    return suspects.includes(dir) ? cand : null
+    if (suspects.includes(dir)) return join(dir, word)
+    if (!statSync(join(dir, word), { throwIfNoEntry: false })) continue
+    return null // an earlier directory outside the workspace wins
   }
   return null
 }
@@ -433,13 +456,15 @@ const GIT_HOOK_SUBCOMMANDS = new Set([
   'commit', 'merge', 'rebase', 'pull', 'push', 'checkout', 'switch', 'reset',
   'cherry-pick', 'am', 'revert', 'gc', 'clone', 'init', 'submodule',
   'filter-branch', 'notes', 'bisect', 'worktree',
+  // staging runs `.git/hooks/post-index-change` (r17 B17), and with commit
+  // refused there is nothing useful to stage for.
+  'add', 'rm', 'mv', 'restore',
 ])
 
 /** Sub-commands that read the repository or stage content without running it. */
 const GIT_READ_SUBCOMMANDS = new Set([
   'status', 'diff', 'log', 'show', 'blame', 'shortlog', 'reflog', 'rev-parse',
-  'describe', 'ls-files', 'grep', 'tag', 'branch', 'remote', 'stash', 'add',
-  'restore', 'rm', 'clean',
+  'describe', 'ls-files', 'grep', 'tag', 'branch', 'remote', 'stash', 'clean',
 ])
 
 /** The repository a segment runs in: discovered upward, like git itself. */
@@ -503,54 +528,40 @@ function gitConfigFiles(dir: string): string[] {
  * fsmonitor daemon, external diff and textconv, clean/smudge filters, credential
  * and ssh helpers, gpg, and any `!` alias. One match refuses the sub-command.
  */
-const GIT_PROGRAM_KEY = /^\s*(?:hookspath|fsmonitor|pager|askpass|sshcommand|textconv|external|program|clean|smudge|process)\s*=/im
+const GIT_PROGRAM_KEY = /^\s*(?:hookspath|fsmonitor|pager|askpass|sshcommand|textconv|external|program|clean|smudge|process|editor|command|tool|interactive)\s*=/im
 const GIT_SHELL_ALIAS = /^\s*\[[^\]]*alias[^\]]*\][\s\S]*?^\s*[^\s=]+\s*=\s*!/im
 
-function gitConfigRunsProgram(dir: string, depth = 0): string | null {
-  const files = gitConfigFiles(dir)
-  const sig = files
-    .map((f) => {
-      const st = statSync(f, { throwIfNoEntry: false })
-      return st ? `${f}:${st.ino}:${st.mtimeMs}:${st.size}` : `${f}:-`
-    })
-    .join('|')
-  const hit = GIT_CONFIG_CACHE.get(dir)
-  if (hit && hit.sig === sig) return hit.why
-  let why: string | null = null
-  for (const file of files) {
-    why = gitConfigFileRunsProgram(file, 0)
-    if (why !== null) break
+function gitConfigRunsProgram(dir: string): string | null {
+  // No cache: the answer depends on files the config includes, and a cache keyed
+  // on the top-level files alone let an edit to an included file go unseen
+  // (r17 B24). Four small reads per git command is the price.
+  for (const file of gitConfigFiles(dir)) {
+    const why = gitConfigFileRunsProgram(file, 0)
+    if (why !== null) return why
   }
-  if (GIT_CONFIG_CACHE.size > 64) GIT_CONFIG_CACHE.clear()
-  GIT_CONFIG_CACHE.set(dir, { sig, why })
-  return why
+  return null
 }
 
-const GIT_CONFIG_CACHE = new Map<string, { sig: string; why: string | null }>()
-
-/** One config file, and whatever it includes. */
+/**
+ * One config file. `include`/`includeIf` are refused rather than followed: the
+ * gate would have to read whatever they name, which makes an include of a
+ * credential file a read oracle — the guard reads it, sees no program key, and
+ * git then echoes it back in a parse error (r17 D2).
+ */
 function gitConfigFileRunsProgram(file: string, depth: number): string | null {
-  if (depth > 3) return `${file} includes config past the depth this check follows`
+  if (depth > 0) return `${file} is included by another config file`
   let text: string
   try {
     text = readFileSync(file, 'utf8')
   } catch {
     return null
   }
+  if (/^\s*\[\s*include(?:if)?\s*[\]"']/im.test(text)) {
+    return `${file} includes further configuration, which is not followed`
+  }
   const m = GIT_PROGRAM_KEY.exec(text)
   if (m) return `${file} sets ${m[1]}, which runs a program outside the command text`
   if (GIT_SHELL_ALIAS.test(text)) return `${file} defines a shell alias, which runs a program outside the command text`
-  // `include`/`includeIf` pull in more config; a relative path is resolved
-  // against the including file, and one that cannot be read refuses.
-  for (const inc of text.matchAll(/^\s*path\s*=\s*(\S+)/gim)) {
-    const raw = inc[1].replace(/^~(?=\/|$)/, process.env.HOME ?? '')
-    const p = isAbsolute(raw) ? raw : resolve(dirnameOf(file), raw)
-    if (!statSync(p, { throwIfNoEntry: false })) {
-      return `${file} includes ${raw}, which cannot be resolved`
-    }
-    const nested = gitConfigFileRunsProgram(p, depth + 1)
-    if (nested !== null) return nested
-  }
   return null
 }
 
@@ -601,7 +612,7 @@ export function checkShape(
 }
 
 /** Assignment names that make a program read code or state from elsewhere. */
-const DANGEROUS_ASSIGN = /^(?:LESSOPEN|LESSCLOSE|LESSKEY|LESSKEYIN|BASH_ENV|ENV|NODE_OPTIONS|PERL5OPT|PERL5DB|RUBYOPT|PYTHONSTARTUP|GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_INDEX_FILE|GIT_CONFIG|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|GIT_PAGER|MANPAGER|PAGER|EDITOR|VISUAL|TAR_OPTIONS|RSYNC_RSH|DYLD_INSERT_LIBRARIES|SSH_ASKPASS|BROWSER)$/
+const DANGEROUS_ASSIGN = /^(?:LESSOPEN|LESSCLOSE|LESSKEY|LESSKEYIN|BASH_ENV|ENV|NODE_OPTIONS|PERL5OPT|PERL5DB|RUBYOPT|PYTHONSTARTUP|GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_INDEX_FILE|GIT_CONFIG|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|GIT_PAGER|MANPAGER|PAGER|EDITOR|VISUAL|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_CONFIG_PARAMETERS|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|HOME|XDG_CONFIG_HOME|TAR_OPTIONS|RSYNC_RSH|DYLD_INSERT_LIBRARIES|SSH_ASKPASS|BROWSER)$/
 
 /**
  * Env assignments a segment carries are part of the command text: they decide
