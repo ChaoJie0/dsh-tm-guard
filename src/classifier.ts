@@ -9493,8 +9493,31 @@ function readScriptHead(p: string): string {
   }
 }
 
+/** The body of a script the command may run, or null when it is not a script. */
+function readScriptBody(p: string): string | null {
+  try {
+    const st = statSync(p, { throwIfNoEntry: false })
+    if (st === undefined || !st.isFile() || st.size > 256 * 1024) return null
+    return readFileSync(p, 'utf8')
+  } catch {
+    return null
+  }
+}
+
 /** Read a script the shell is about to execute and adjudicate its body. */
 function scanScriptFile(p: string, denyReadPaths: string[], cwd = dirname(p), depth = 0): string | null {
+  // A script body is not adjudicated by the shape gate, so the one thing the
+  // gate refuses by the write alone — a git configuration file — is refused
+  // here as well, whether the body is run by bash, sh or an interpreter that
+  // shells out (r26 N7). A body that names the file at all is on the deny
+  // side; computing the name at runtime is the declared residual it shares
+  // with every other runtime-built target.
+  if (depth === 0) {
+    const body0 = readScriptBody(p)
+    if (body0 !== null && /(?:^|[^A-Za-z0-9_.-])\.?\/?\.git\/(?:config|config\.worktree)\b|\.gitconfig\b|(?:^|[^A-Za-z0-9_.-])git\/config\b/m.test(body0)) {
+      return `script ${p} names a git configuration file, so the program a later git runs is not settled`
+    }
+  }
   if (denyReadPaths.length === 0) return null
   // throwIfNoEntry avoids an exception for every non-script operand.
   const st = statSync(p, { throwIfNoEntry: false })
@@ -10008,6 +10031,7 @@ function extractionTargets(
   rest: string[],
   base: string,
   absKey: (p: string, at: string) => string,
+  verb = '',
 ): string[] {
   const out = [absKey('.', base)]
   for (let i = 0; i < rest.length; i++) {
@@ -10023,6 +10047,15 @@ function extractionTargets(
       // `unzip -d dir archive` unpacks under `dir`, not under the cwd (r25 N3).
       const v = rest[i + 1]
       if (v && !v.startsWith('-')) out.push(absKey(v, base))
+    } else if (verb === 'unzip' && /^-d./.test(a) && !a.startsWith('--')) {
+      // Info-ZIP also accepts the directory glued to the letter: `-d<path>`
+      // (r26 N3).
+      out.push(absKey(a.slice(2), base))
+    } else if (verb === '7z' || verb === '7za' || verb === '7zz') {
+      // `7z x -o<dir>` writes under `<dir>`; the letter is not a word of its
+      // own (r26 N3).
+      const m = a.match(/^-o(.+)$/)
+      if (m) out.push(absKey(m[1], base))
     }
   }
   // Unpacking into `<repo>/.git` writes the config the repository reads from
@@ -10182,7 +10215,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // file (r24 N3). The directory it unpacks into counts as produced, so a
     // following `git` there is refused.
     if (extractsArchive(verb, rest)) {
-      for (const d of extractionTargets(rest, base, absKey)) createdAny.add(d)
+      for (const d of extractionTargets(rest, base, absKey, verb)) createdAny.add(d)
     }
     if (verb === 'git' && !baseKnown) {
       return refuse('the directory this git command runs in is not settled by the text, so the repository it would read cannot be checked')
@@ -10224,9 +10257,12 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // `cp x .git/` writes `.git/x`, a file `createdNames` records as the
     // directory; the basename it will carry decides what git reads (r18 N6c).
     const createdList = [...createdNames(verb, rest)]
-    if ((verb === 'cp' || verb === 'mv' || verb === 'install' || verb === 'ln' || verb === 'link') && rest.length >= 2) {
-      const dest = rest[rest.length - 1]
-      const src = rest[rest.length - 2]
+    // The destination is the last word that is an operand, not the last word:
+    // `cp evil .git/config > /dev/null` ends in a redirection (r26 N6).
+    const writeWords = rest.filter((a) => !/^\d*[<>]/.test(a) && !/^\/dev\//.test(a))
+    if ((verb === 'cp' || verb === 'mv' || verb === 'install' || verb === 'ln' || verb === 'link' || verb === 'tee') && writeWords.length >= 2) {
+      const dest = writeWords[writeWords.length - 1]
+      const src = writeWords[writeWords.length - 2]
       const destAbs = absKey(dest, base)
       const destIsDir = dest.endsWith('/') || dest.endsWith('/.') ||
         (statSync(destAbs, { throwIfNoEntry: false })?.isDirectory() ?? false) ||

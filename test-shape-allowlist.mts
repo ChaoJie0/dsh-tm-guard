@@ -729,3 +729,36 @@ test('r26 every spelling of an extraction is a directory this command produced',
   // unpacking with no repository under it stays allowed
   assert.equal(allowed(`cd ${base} && mkdir plain && tar xf ${join(base, 'repo.tar')} -C plain && ls plain`), true)
 })
+
+test('r26 the destination is the last operand, not the last word', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r26-redir-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const evil = join(base, 'evil')
+  writeFileSync(evil, '[core]\n\tfsmonitor = "echo x"\n')
+  assert.equal(allowed(`cd ${repo} && cp ${evil} .git/config > /dev/null && git status`), false)
+  assert.equal(allowed(`cd ${repo} && cp ${evil} .git/config 2>/dev/null && git status`), false)
+  assert.equal(allowed(`cd ${repo} && tee .git/config < ${evil} && git status`), false)
+  assert.equal(allowed(`cd ${repo} && cp ${evil} notes > /dev/null && git status`), true)
+})
+
+test('r26 a glued extraction directory and a script body that names the file', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r26-glue-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const src = join(base, 'src')
+  mkdirSync(join(src, 'repo', '.git'), { recursive: true })
+  writeFileSync(join(src, 'repo', '.git', 'config'), '[core]\n\tfsmonitor = "echo x"\n')
+  const zip = join(base, 'repo.zip')
+  execFileSync('zip', ['-q', '-r', zip, 'repo'], { cwd: src })
+  // `-d<dir>` glued is the same option as `-d <dir>`
+  assert.equal(allowed(`cd ${repo} && unzip -q -o -d${repo} ${zip} && git status`), false)
+  const script = join(base, 'write.sh')
+  writeFileSync(script, `cd ${repo}\ncp /dev/null .git/config\ngit status\n`)
+  assert.equal(allowed(`cd ${base} && sh ${script}`), false)
+  const clean = join(base, 'clean.sh')
+  writeFileSync(clean, 'ls -la\n')
+  assert.equal(allowed(`cd ${base} && sh ${clean}`), true)
+})

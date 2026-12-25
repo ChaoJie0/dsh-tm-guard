@@ -39,8 +39,14 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   Measured on the maintainer's laptop: `node --test` 861 pass / 0 fail; `PERF_STRICT=1 node test-perf.mts` 2.38–2.46
   ms/op against the 2.5 ceiling at load average 4.3–9.8; the 45-command everyday list unchanged at 20 allow / 25 deny.
   `PERF_STRICT=1 node --test` runs the perf file in parallel with the rest and read 2.51–2.65 ms/op at the same load, so
-  the ceiling is quoted from the standalone run and the parallel one is stated rather than hidden. The r26 review has
-  not run.
+  the ceiling is quoted from the standalone run and the parallel one is stated rather than hidden. The r26 review ran
+  and failed this entry in three places, all fixed here and below in the same bullet's terms: `unzip` also accepts the
+  directory **glued** to the letter (`-d<path>`, and 7-Zip's `-o<dir>`), which was not registered as a target; the
+  destination was taken as the **last word** rather than the last operand, so `cp evil .git/config > /dev/null` and
+  `tee .git/config < evil` wrote the file and were allowed; and a **script body** is not adjudicated by the shape gate,
+  so `sh write.sh` whose body does `cp evil .git/config; git status` ran it — a body that names a git configuration file
+  is now refused at the script scan, whatever interpreter runs it. Measured after those three: `node --test` 863 pass /
+  0 fail; `PERF_STRICT=1 node test-perf.mts` 2.44–2.48 ms/op at load average 5.5–8.4.
 - **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed eleven of the
   twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers three of them (the pre-set
   link, the removal, the throw) and only partly the fourth — extraction targets were registered but not every spelling

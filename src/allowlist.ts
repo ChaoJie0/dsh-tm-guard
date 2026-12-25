@@ -720,11 +720,18 @@ export function pathAssignment(assignments: string[]): string | null {
  */
 export function createdNames(verb: string, args: string[]): string[] {
   const out: string[] = []
-  const operands = args.filter((a) => !a.startsWith('-'))
+  // A redirection is its own write (`>` plus the word after it), so it is not
+  // an operand: keeping it made the last operand `/dev/null` in
+  // `cp evil .git/config > /dev/null` and hid the real destination (r26 N6).
+  const operands = args.filter((a) => !a.startsWith('-') && !/^\d*[<>]/.test(a) && !/^\/dev\//.test(a))
   if (operands.length === 0) return out
-  if (verb === 'cp' || verb === 'mv' || verb === 'install' || verb === 'ln' || verb === 'touch' || verb === 'tee') {
-    out.push(operands[operands.length - 1])
+  if (verb === 'cp' || verb === 'mv' || verb === 'install' || verb === 'ln' || verb === 'link') {
+    // Every target counts, not only the last one: `cp a b c` writes both, and
+    // `tee a b` writes all of its operands (r26 N6).
+    out.push(...operands.slice(1))
   }
+  if (verb === 'tee') out.push(...operands)
+  if (verb === 'touch') out.push(operands[operands.length - 1])
   if (verb === 'mkdir') {
     out.push(...operands)
   }
