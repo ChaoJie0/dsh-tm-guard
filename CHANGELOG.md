@@ -51,7 +51,7 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   A source is outside when its resolved path is outside, so `cd /tmp/x && cp -R evilrel/node_modules work` is refused
   although nothing in the spelling begins with `/` or `..` (r47), and a tree from inside counts as foreign too when it
   carries a link pointing out (`src/node_modules/.bin/cat -> /tmp/evil`, copied onto the entry; r51) or a file with more
-  than one link (r54), or a link ending on a file with more than one link (r55), or that a program
+  than one link (r54), or a link ending on a file with more than one link (r55), on a file that does not exist yet, or on a file the same command writes (r56), or that a program
   the same command ran may have written into (`bash grow.sh && cp -R src/. .`, where the script links the program in; r53). What remains is
   the inherited-PATH residual the README already states: an entry that pointed at a workspace file before the command
   started is not scanned, and one tool call planting it for the next call to run is the same gap.

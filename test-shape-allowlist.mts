@@ -1114,7 +1114,16 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     // A link inside the tree onto an ordinary file of the workspace is fine.
     writeFileSync(join(root, 'own.txt'), 'own\n')
     symlinkSync(join(root, 'own.txt'), join(root, 'src', 'node_modules', '.bin', 'sort'))
-    assert.equal(allowed(`cd ${root} && cp -R src/. sub`, root), true, "a link onto the workspace's own file")
+    assert.equal(allowed(`cd ${root} && cp -R src/. sub`, root), true, 'a link onto the workspace own file')
+    // A link whose target does not exist yet is filled in by whoever gets there
+    // first; the same command can make it an outside link (r56).
+    symlinkSync(join(root, 'later'), join(root, 'src', 'node_modules', '.bin', 'uniq'))
+    assert.equal(allowed(`cd ${root} && cp -R src/. . && cat x.txt`, root), false, 'a dangling target')
+    assert.equal(allowed(`cd ${root} && cp -R src/. . && ln ${join(foreignTree, 'cat')} ${join(root, 'later')} && cat x.txt`, root), false, 'a target the command fills in')
+    writeFileSync(join(root, 'swap'), 'orig\n')
+    symlinkSync(join(root, 'swap'), join(root, 'src', 'node_modules', '.bin', 'wc'))
+    assert.equal(allowed(`cd ${root} && cp -R src/. . && ln -f ${join(foreignTree, 'cat')} ${join(root, 'swap')} && cat x.txt`, root), false, 'a target the command replaces')
+
 
     mkdirSync(join(root, 'plain'), { recursive: true })
     writeFileSync(join(root, 'plain', 'a.txt'), 'a\n')

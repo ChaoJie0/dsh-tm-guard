@@ -10863,6 +10863,15 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
             // (r55). Judge the file the link ends at, not just where it points.
             const ts = lstatSync(t, { throwIfNoEntry: false })
             if (ts && ts.isFile() && ts.nlink > 1) return true
+            // A target the tree names but nobody has made yet is filled in by
+            // whoever gets there first: a dangling `-> /w/x` copied onto the
+            // entry runs whatever `/w/x` becomes, and the same command can make
+            // it a link to an outside program (r56). A target this very command
+            // writes is judged the same way, since `ln -f` replaces the file the
+            // link was checked against.
+            if (!ts) return true
+            const tk = absKey(t, base)
+            if (tk && [...createdAny].some((c) => absKey(c, base) === tk)) return true
             continue
           }
           // A file with more than one link shares its content with a name this
