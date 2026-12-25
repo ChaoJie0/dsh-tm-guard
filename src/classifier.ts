@@ -9729,17 +9729,18 @@ export function classifyBashCommand(
     } catch (err) {
       // A path the kernel itself refuses to follow (a link loop, a component
       // that is not a directory) is not one this gate can judge, and an
-      // uncaught throw is neither an allow nor a deny (r22 N1). It is a deny.
-      const code = (err as NodeJS.ErrnoException)?.code ?? ''
-      if (/^E[A-Z]+$/.test(code)) {
-        return {
-          category: 'unknown',
-          reason: `a path in this command cannot be resolved (${code}), so it is refused (shape allow-list)`,
-          targetPaths: [],
-          mutates: false,
-        }
+      // uncaught throw is neither an allow nor a deny (r22 N1). It is a deny —
+      // whatever the throw is called, an errno or a runtime type error from a
+      // path the text built (a NUL byte reaches the path API as
+      // `ERR_INVALID_ARG_VALUE`, not as `E*`, and r24 let it escape; r25).
+      const e = err as NodeJS.ErrnoException
+      const label = (typeof e?.code === 'string' && e.code) || (err instanceof Error ? err.name : 'error')
+      return {
+        category: 'unknown',
+        reason: `a path in this command cannot be resolved (${label}), so it is refused (shape allow-list)`,
+        targetPaths: [],
+        mutates: false,
       }
-      throw err
     }
   } finally {
     ACTIVE_CWD = prev
@@ -9822,7 +9823,8 @@ const SHAPE_PREFIX_WORDS = new Set(['command', 'builtin', 'exec', 'nohup', 'time
  */
 function resolveLanding(abs: string, synth?: Map<string, string>): string {
   let cur = stripPrivate(collapseDotDot(synth ? expandSynth(abs, synth) : abs))
-  for (let round = 0; round < 256; round++) {
+  if (cur === UNRESOLVED_CHAIN) return cur
+  for (let round = 0; round < 1024; round++) {
     const missing: string[] = []
     let probe = cur
     for (;;) {
@@ -9862,21 +9864,26 @@ const UNRESOLVED_CHAIN = '/unresolved-link-chain'
 function expandSynth(abs: string, synth: Map<string, string>): string {
   let cur = abs
   for (let round = 0; round < 1024; round++) {
-    const parts = cur.split('/').filter((_, i) => i > 0)
-    let acc = ''
-    let out = cur
-    for (let i = 0; i < parts.length; i++) {
-      acc += `/${parts[i]}`
-      const target = synth.get(acc)
-      if (target !== undefined) {
-        out = `${target.replace(/\/+$/, '')}${parts.slice(i + 1).map((x) => `/${x}`).join('')}`
-        break
-      }
-    }
+    const out = expandSynthOnce(cur, synth)
     if (out === cur) return cur
-    cur = stripPrivate(collapseDotDot(out))
+    cur = out
   }
   return UNRESOLVED_CHAIN
+}
+
+/** One substitution step: the first recorded name on the path wins. */
+function expandSynthOnce(abs: string, synth: Map<string, string>): string {
+  const parts = abs.split('/').filter((_, i) => i > 0)
+  let acc = ''
+  for (let i = 0; i < parts.length; i++) {
+    acc += `/${parts[i]}`
+    const target = synth.get(acc)
+    if (target !== undefined) {
+      const out = `${target.replace(/\/+$/, '')}${parts.slice(i + 1).map((x) => `/${x}`).join('')}`
+      return stripPrivate(collapseDotDot(out))
+    }
+  }
+  return abs
 }
 
 /** Walk the lexical link chain: a dangling link still names a landing place. */
@@ -9907,6 +9914,28 @@ function isGitConfigPath(p: string, at = '/', synth?: Map<string, string>): bool
   const abs = p.startsWith('/') ? p : `${at.replace(/\/+$/, '')}/${p}`
   if (check(abs)) return true
   if (abs === UNRESOLVED_CHAIN) return true
+  // A substitution that runs past its bound names nothing this gate can judge,
+  // and an unresolved name is the deny side, not the spelled path (r24 H2):
+  // `expandSynth` returns the sentinel and it has to be honoured here, before
+  // `resolveLanding` would hand back a path it merely passed through.
+  // Every step counts, not only the last: a record on the resolved directory
+  // says what a file *becomes*, and the file git would read is the one the step
+  // before named (`ln -s .git tmp` then `cp -l x tmp` writes `.git/config`,
+  // whose record then points at `x`) (r24 N1d, r25).
+  if (synth && synth.size > 0) {
+    let cur2 = abs
+    let next = expandSynthOnce(cur2, synth)
+    if (next !== cur2) {
+      let settled = false
+      for (let i = 0; i < 1024; i++) {
+        cur2 = next
+        if (check(cur2)) return true
+        next = expandSynthOnce(cur2, synth)
+        if (next === cur2) { settled = true; break }
+      }
+      if (!settled) return true
+    }
+  }
   // The landing place, not the spelling: a link that dangles still names the
   // file it will become the moment the same command writes through it (r19
   // N1a–N1c), and a link that resolves is judged by where it lands (r18 N6).
@@ -9927,6 +9956,54 @@ function copyCreatesLink(rest: string[]): boolean {
     if (/^-[A-Za-z]*[ls]/.test(a)) return true
   }
   return false
+}
+
+/**
+ * Whether a segment unpacks an archive over the directory it runs in. The file
+ * set such a segment writes is the archive's, not the text's, so nothing the
+ * gate read about that directory before the segment holds afterwards (r24 N3).
+ */
+function extractsArchive(verb: string, rest: string[]): boolean {
+  const flags = rest.filter((a) => a.startsWith('-') && a !== '--')
+  switch (verb) {
+    case 'tar':
+    case 'bsdtar':
+    case 'gtar':
+      return flags.some((a) => a === '--extract' || a === '--get' || /^-[A-Za-z]*x/.test(a))
+    case 'unzip':
+      return !flags.some((a) => /^-[A-Za-z]*(l|t|v|Z)/.test(a) && !/[xodc]/.test(a))
+    case 'cpio':
+      return flags.some((a) => a === '--extract' || /^-[A-Za-z]*i/.test(a))
+    case '7z':
+    case '7za':
+    case '7zz':
+      return rest.some((a) => a === 'x' || a === 'e')
+    default:
+      return false
+  }
+}
+
+/** Directories an extraction writes into: the segment's own, plus every `-C`. */
+function extractionTargets(
+  rest: string[],
+  base: string,
+  absKey: (p: string, at: string) => string,
+): string[] {
+  const out = [absKey('.', base)]
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]
+    if (a === '--directory') {
+      const v = rest[i + 1]
+      if (v && !v.startsWith('-')) out.push(absKey(v, base))
+    } else if (a.startsWith('--directory=')) {
+      out.push(absKey(a.slice('--directory='.length), base))
+    } else if (/^-[A-Za-z]*C/.test(a)) {
+      const glued = a.replace(/^-[A-Za-z]*C/, '')
+      const v = glued || rest[i + 1]
+      if (v) out.push(absKey(v, base))
+    }
+  }
+  return out
 }
 
 function checkShapeGate(rawCommand: string, baseDir: string, root: string): ClassifyResult | null {
@@ -10061,6 +10138,14 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     if (segmentPath !== null) carriedPath = segmentPath
     // A config write in this same command decides what git reads next: the text
     // names both halves, so the git segment is refused (r17 B23).
+    // An extraction writes whatever the archive holds, including a file the
+    // gate has already read: unpacking a `fsmonitor` config over a clean
+    // repository's `.git/config` left the classification looking at the old
+    // file (r24 N3). The directory it unpacks into counts as produced, so a
+    // following `git` there is refused.
+    if (extractsArchive(verb, rest)) {
+      for (const d of extractionTargets(rest, base, absKey)) createdAny.add(d)
+    }
     if (verb === 'git' && !baseKnown) {
       return refuse('the directory this git command runs in is not settled by the text, so the repository it would read cannot be checked')
     }
@@ -10107,7 +10192,10 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       const destAbs = absKey(dest, base)
       const destIsDir = dest.endsWith('/') || dest.endsWith('/.') ||
         (statSync(destAbs, { throwIfNoEntry: false })?.isDirectory() ?? false) ||
-        (statSync(resolveLanding(destAbs), { throwIfNoEntry: false })?.isDirectory() ?? false)
+        // Only a link this command recorded can make the difference, and a
+        // per-segment `stat` of an unchanged path is most of the perf budget.
+        (synth.size > 0 &&
+          (statSync(resolveLanding(expandSynth(destAbs, synth), synth), { throwIfNoEntry: false })?.isDirectory() ?? false))
       // `cp x .git` and `ln -s x .git` put the file *inside* .git; the landing
       // name is the source's own basename (r19 N1d/N1e).
       if (destIsDir && !src.endsWith('/')) {
@@ -10126,18 +10214,13 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       if (verb === 'ln' && !rest.some((a) => a === '-s' || a === '--symbolic' || /^-[A-Za-z]*s/.test(a))) createdLink.add(k)
       if (verb === 'cp' || verb === 'mv' || verb === 'install') createdExec.add(k)
     }
-    // A name this command removes is no longer the link it recorded: keeping
-    // the record lets a later write read a stale target (r23 N1c).
-    if (verb === 'rm' || verb === 'unlink') {
-      for (const a of rest.filter((x) => x !== '--' && !x.startsWith('-'))) {
-        const k = absKey(a, base)
-        for (const key of [...synth.keys()]) {
-          if (key === k || key.startsWith(`${k}/`)) synth.delete(key)
-        }
-        createdAny.delete(k)
-        createdLink.delete(k)
-      }
-    }
+    // A name this command removes is *not* taken out of the record: whether the
+    // removal succeeds is decided by the kernel after this classification, and
+    // `rm d` on a non-empty directory fails while the file under it stays. A
+    // record cleared on a failed `rm` let the next segment write `.git/config`
+    // through the link that was still there, and let a produced repository read
+    // its config again (r24 N2a/N2b). Keeping the record can over-refuse a name
+    // that really is gone; that is the side this gate errs on.
     // A rename moves the link, and the mapping has to move with it: after
     // `ln -s .git tmpalias && mv tmpalias alias`, `alias/config` is the config
     // (r22 N1). A directory rename moves everything recorded under it (r23 N1a).
@@ -10216,13 +10299,19 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           const linkTarget = symbolic
             ? (src.startsWith('/') ? stripPrivate(collapseDotDot(src)) : stripPrivate(collapseDotDot(`${linkDir}/${src}`)))
             : resolveLanding(absKey(src, base), synth)
-          synth.set(landing, linkTarget)
-          // The name may sit inside a directory that is itself a link this
-          // command made (`tmp -> .git`, then `ln -sf x tmp`): the kernel then
-          // writes `.git/x`, so that name is recorded too (r23 N1d/N1e).
+          // The name may sit inside a directory that is itself a link — one the
+          // command made (`tmp -> .git`, then `ln -sf x tmp`) or one that was
+          // already there (`tmp -> .git`, then `ln -s x tmp`): the kernel then
+          // writes `.git/x`, so the record belongs on the resolved directory
+          // only. Recording the spelled name as well let the substitution match
+          // `tmp/x` first and read it as the link's target file, which is how a
+          // pre-set `tmp -> .git` escaped (r24 N1a–N1d, r25).
           const parentReal = resolveLanding(linkDir, synth)
+          const leaf = landing.split('/').pop() ?? ''
           if (parentReal !== linkDir) {
-            synth.set(`${parentReal.replace(/\/+$/, '')}/${landing.split('/').pop() ?? ''}`, linkTarget)
+            synth.set(`${parentReal.replace(/\/+$/, '')}/${leaf}`, linkTarget)
+          } else {
+            synth.set(landing, linkTarget)
           }
           if (!inWorkspace(src)) continue
           // The name can be spelled inside the workspace and still land outside,

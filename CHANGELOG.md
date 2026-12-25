@@ -25,19 +25,35 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `tm_audit` callable, per-turn report written with `allow=0/deny=1 blocked=网络×1`.
 
 ### Security
+- **Whoever writes the file decides what the next read sees (L5-b r25).**  The twenty-fourth review closed ten of the
+  twelve chains it re-tested from r23 and then opened four groups of its own; r25 answers all four, and the r24 entry
+  below is left in place with the two things it got wrong marked. A link that was **already on disk** as a component of
+  the destination is resolved like any other: `tmp -> .git` in place before the command, then `ln -s x tmp`, names
+  `.git/x`, and so does `ln -sf`, `cp -s` and `cp -l` through it — the record is now kept on the resolved directory
+  instead of the spelled one, which is what let the spelled name win the substitution. A **removal** no longer clears a
+  record: `rm d` fails on a non-empty directory after the classification was made, so clearing let the still-present
+  `d/link` write `.git/config`, and let a produced repository read its own config again. An **extraction** counts as a
+  directory this command produced — `tar -x`, `unzip`, `cpio -i`, `7z x`, and every `-C`/`--directory` target — because
+  unpacking a `fsmonitor` config over a clean repository's `.git/config` left the gate looking at the file it had
+  already read. Every throw from a path the text built is a deny, not only an `E*` errno: a NUL byte reaches the path API
+  as `ERR_INVALID_ARG_VALUE` and used to escape the classification entirely. Every step of a substitution is tested for
+  a config name, not only the last one, and a chain past 1024 hops is a deny (1023, 1024 and 1025 now all deny).
+  Measured on the maintainer's laptop: `node --test` 859 pass / 0 fail, `PERF_STRICT=1` 2.30 ms/op against a 2.5
+  ceiling on an idle host, the 45-command everyday list unchanged at 20 allow / 25 deny, and the r24 chains plus the
+  r21/r22/r23 probes as re-run closed. The perf number is host-sensitive: the same build reads 2.44–2.62 ms/op while
+  the laptop is under load, so it is quoted with the state of the host. The r25 review has not run.
 - **A record follows the filesystem, and a repository this command produced is not read (L5-b r24).**  The twenty-third
   review closed every earlier chain (r17 26/26, r18 22/22, r19 12/12, r20 10/10, r21 14/14, r22 7/7 plus the 140-link
-  observation) and opened three groups; r24 answers all three. The link record now follows a directory rename
-  (`mv d d2` carries `d/link`), is cleared by `rm`, and resolves a write through a link that names a directory
-  (`ln -s .git tmp && ln -sf x tmp` writes `.git/x`), which the previous round recorded under the link's own name. A
-  directory this same command produced — a link to a repository, a `cp -r` copy, a `tar -x` extraction, a renamed
-  repository — no longer has its config read by a following `git`: `git status` after `cd` into it is refused, because
-  the config that would run is not the one on disk at classification time. Every errno the kernel reports for a path the
-  gate must follow is a deny, not an uncaught throw (the previous round covered `ELOOP`/`ENOTDIR`/`EMLINK` and still threw
-  `ENAMETOOLONG` and `EACCES`). The substitution and landing walks are bounded at 1024 hops, so 255-, 256- and 257-link
-  chains deny alike. Measured on the maintainer's laptop: `node --test` 851 pass / 0 fail, `PERF_STRICT=1` 2.28 ms/op
-  against a 2.5 ceiling, the 45-command everyday list unchanged at 20 allow / 25 deny, and the twelve chains from the r23
-  review all deny. The r24 review has not run.
+  observation) and opened three groups. The link record now follows a directory rename (`mv d d2` carries `d/link`) and
+  resolves a write through a link that names a directory (`ln -s .git tmp && ln -sf x tmp` writes `.git/x`), which the
+  previous round recorded under the link's own name. A directory this same command produced — a link to a repository, a
+  `cp -r` copy, a `tar -x` extraction into a fresh directory, a renamed repository — no longer has its config read by a
+  following `git`: `git status` after `cd` into it is refused, because the config that would run is not the one on disk
+  at classification time. `ENAMETOOLONG` and `EACCES` became denies like `ELOOP` and `ENOTDIR`. Measured on the
+  maintainer's laptop: `node --test` 854 pass / 0 fail, `PERF_STRICT=1` 2.28 ms/op against a 2.5 ceiling, the 45-command
+  everyday list unchanged at 20 allow / 25 deny. The r24 review found this entry overstated in two places, both fixed
+  above: eleven of the twelve r23 chains closed (a pre-set `tmp -> .git` still wrote `.git/config`), and the landing
+  walk was still bounded at 256 while the substitution walk was already at 1024.
 - **A link names what it opens, a rename does not move it, and a path the kernel refuses is a deny (L5-b r23).**  The
   twenty-second review closed every earlier chain (r17 26/26, r18 22/22, r19 12/12, r20 10/10, r21 14/14) and opened two
   groups; r23 answers both. A link the same command makes now resolves its target against the **link's own directory**, so

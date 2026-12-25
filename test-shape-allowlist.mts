@@ -632,3 +632,58 @@ test('r24 a path the kernel cannot resolve is a deny, whatever the errno', () =>
     chmodSync(join(base, 'noexec'), 0o755)
   }
 })
+
+test('r25 a pre-set link to a repository directory is the directory the write lands in', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r25-pre-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const evil = join(WORK, 'evilcfg-pre25')
+  writeFileSync(evil, '[core]\n\tfsmonitor = "echo x"\n')
+  // the link is already on disk when the command is classified
+  try { symlinkSync(join(repo, '.git'), join(repo, 'tmp')) } catch {}
+  assert.equal(allowed(`cd ${repo} && ln -s ${evil} tmp && git status`), false)
+  assert.equal(allowed(`cd ${repo} && ln -sf ${evil} tmp && git status`), false)
+  // a link made and used in the same command, through a hard link
+  assert.equal(allowed(`cd ${repo} && ln -s .git made && cp -l ${evil} made && git status`), false)
+  assert.equal(allowed(`cd ${repo} && ln -s .git made2 && cp ${evil} made2/config && git status`), false)
+})
+
+test('r25 a removal that the kernel may refuse does not clear the record', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r25-rm-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  const evil = join(WORK, 'evilcfg-rm25')
+  writeFileSync(evil, '[core]\n\tfsmonitor = "echo x"\n')
+  // `rm d` fails on a non-empty directory, so the link under it stays
+  assert.equal(allowed(`cd ${repo} && mkdir d && ln -s ${repo}/.git d/link && rm d; cp ${evil} d/link/config && git status`), false)
+  // and a failed removal does not unmake the directory this command produced
+  assert.equal(allowed(`cd ${base} && cp -r repo fresh && cd fresh && rm ${base}/fresh; git status`), false)
+})
+
+test('r25 an extraction over an existing repository is a directory this command produced', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r25-tar-'))
+  const repo = join(base, 'repo')
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  assert.equal(allowed(`cd ${repo} && tar -xzf ${join(WORK, 'repofs-r25.tar')} && git status`), false)
+  assert.equal(allowed(`cd ${base} && mkdir -p out && tar -xzf ${join(WORK, 'repofs-r25.tar')} -C out && cd out && git status`), false)
+  // extracting into no repository at all stays allowed
+  assert.equal(allowed(`cd ${base} && mkdir -p plain && tar -xzf ${join(WORK, 'repofs-r25.tar')} -C plain && ls plain`), true)
+})
+
+test('r25 a path the text builds with a NUL byte is a deny, not a throw', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r25-nul-'))
+  assert.equal(allowed(`cd ${base}/\u0000nul && pwd`), false)
+  assert.equal(allowed(`ln ${join(WORK, 'ok.py')} ${base}/\u0000nul`), false)
+})
+
+test('r25 only the deny side grows: ordinary work still passes', () => {
+  const base = mkdtempSync(join(tmpdir(), 'tm-r25-ok-'))
+  mkdirSync(join(base, 'repo', '.git'), { recursive: true })
+  writeFileSync(join(base, 'repo', '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n')
+  assert.equal(allowed(`cd ${base}/repo && git status`), true)
+  assert.equal(allowed(`cd ${base} && mkdir -p fresh && cd fresh && ls`), true)
+  assert.equal(allowed(`cd ${base} && ln ${join(WORK, 'ok.py')} ${join(WORK, 'inside25')} && ls -l ${join(WORK, 'inside25')}`), true)
+})
