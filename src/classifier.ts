@@ -10840,6 +10840,14 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     const LINK_BUDGET = 4096
     const escapesByLink = (start: string): boolean => {
       let budget = LINK_BUDGET
+      // What the copy owns is the tree, not the workspace: a link that leaves
+      // the tree ends on a name some other part of the workspace holds, so the
+      // program it names is chosen outside the tree — now, later in the same
+      // command (`ln -f` over the target), or by whoever creates the target
+      // next (r56, r57). Judging containment in the tree closes that whole
+      // class instead of following each way a target can change.
+      let treeRoot: string
+      try { treeRoot = realPath(start) } catch { return true }
       const stack = [start]
       while (stack.length > 0) {
         const dir = stack.pop() as string
@@ -10857,21 +10865,11 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
             let t: string
             try { t = realPath(resolve(dirname(p), readlinkSync(p))) } catch { return true }
             if (!(t === rootHere || t.startsWith(`${rootHere}/`))) return true
-            // A target inside the workspace is not automatically the tree's own
-            // content: it may sit outside the tree and carry more than one link,
-            // in which case the link leads to content an outside name shares
-            // (r55). Judge the file the link ends at, not just where it points.
+            if (!(t === treeRoot || t.startsWith(`${treeRoot}/`))) return true
+            // Inside the tree, a file with more than one link still shares its
+            // content with a name the tree does not show (r54).
             const ts = lstatSync(t, { throwIfNoEntry: false })
             if (ts && ts.isFile() && ts.nlink > 1) return true
-            // A target the tree names but nobody has made yet is filled in by
-            // whoever gets there first: a dangling `-> /w/x` copied onto the
-            // entry runs whatever `/w/x` becomes, and the same command can make
-            // it a link to an outside program (r56). A target this very command
-            // writes is judged the same way, since `ln -f` replaces the file the
-            // link was checked against.
-            if (!ts) return true
-            const tk = absKey(t, base)
-            if (tk && [...createdAny].some((c) => absKey(c, base) === tk)) return true
             continue
           }
           // A file with more than one link shares its content with a name this
