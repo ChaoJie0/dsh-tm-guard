@@ -1077,6 +1077,9 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     mkdirSync(join(linkDest, 'real'), { recursive: true })
     symlinkSync(join(linkDest, 'real'), join(linkDest, 'out'))
     assert.equal(allowed(`cd ${root} && cp -R ${treeHome}/srctree ${linkDest}/out/ && PATH=${linkDest}/real/srctree/sub cat x.txt`, root), false, 'a PATH entry under what a copy through a link really wrote')
+    // A link the same command makes is not on disk yet, so its target is where
+    // the copy will really go (r79).
+    assert.equal(allowed(`cd ${root} && ln -s ${linkDest}/real ${linkDest}/made && cp -R ${treeHome}/srctree ${linkDest}/made/ && PATH=${linkDest}/real/srctree/sub cat x.txt`, root), false, 'a PATH entry under where a link the command makes sends the copy')
     assert.equal(allowed('git status', root), true, 'git is not in the entry either')
     // The same line cannot plant the program and then run it by its bare name.
     assert.equal(allowed(`cd ${root} && ln -s /tmp/evil node_modules/.bin/cat && cat x.txt`, root), false, 'planted link')

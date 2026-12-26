@@ -10757,7 +10757,14 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
             for (const c of createdAny) {
               const fc = foldCase(c)
               const fr = foldCase(stripPrivate(realPath(c)))
-              if (f === fc || f.startsWith(`${fc}/`) || f === fr || f.startsWith(`${fr}/`)) return true
+              // A link the *same* command makes is not on disk yet, so `ln -s
+              // real link && cp -R t link/` writes under `real` while
+              // `createdAny` holds `link`: the landing the text spells out
+              // counts too (r79).
+              const fl = foldCase(landingOf(c))
+              for (const k of [fc, fr, fl]) {
+                if (f === k || f.startsWith(`${k}/`)) return true
+              }
             }
             return false
           }
