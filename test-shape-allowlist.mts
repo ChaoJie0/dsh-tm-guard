@@ -1188,6 +1188,12 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     // does, and the program writes what no text shows (r72).
     assert.equal(allowed(`cd ${plantTree} && tar -xzf evil.tgz -C sub && bash writebin.sh && cat x.txt`, plantTree), false, 'an archive then a program')
     assert.equal(allowed(`cd ${plantTree} && bash writebin.sh && tar -xzf evil.tgz -C sub && cat x.txt`, plantTree), false, 'a program then an archive')
+    // The names of interpreters are endless, so after an unpack only file plumbing
+    // and reads may follow; anything else is treated as a program (r73).
+    assert.equal(allowed(`cd ${plantTree} && tar -xzf pkg.tgz -C sub && tclsh write.tcl`, plantTree), false, 'an interpreter the list never named, after an unpack')
+    assert.equal(allowed(`cd ${plantTree} && tar -xzf pkg.tgz -C sub && lua write.lua`, plantTree), false, 'another interpreter after an unpack')
+    assert.equal(allowed(`cd ${plantTree} && tar -xzf pkg.tgz -C sub && npm install`, plantTree), false, 'a package manager after an unpack')
+    assert.equal(allowed(`cd ${plantTree} && tar -xzf pkg.tgz -C sub && ls sub && cat sub/a.txt`, plantTree), true, 'reads after an unpack')
     process.env.PATH = savedOwn
     // A program later in the same command writes what it likes, so the plain
     // tree is not enough when the command also runs one (r60).

@@ -10605,6 +10605,14 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // the copy rule below asks the other way round: the copy onto an entry is
   // judged only when everything else in the command is file plumbing. Anything
   // the guard cannot read is refused instead of allowed.
+  // Read-only commands that may follow an unpack: they write nothing, so the
+  // archive's contents cannot decide anything through them (`ls` after a tar is
+  // ordinary). Anything that can write or run stays out (r73).
+  const AFTER_UNPACK_READS = new Set([
+    'ls', 'pwd', 'stat', 'file', 'wc', 'head', 'tail', 'cat', 'less', 'more',
+    'diff', 'cmp', 'sort', 'uniq', 'jq', 'md5', 'shasum', 'sha256sum', 'xxd',
+    'od', 'strings', 'grep', 'rg', 'tree', 'du', 'df',
+  ])
   const PLUMBING = new Set([
     'cp', 'mv', 'ln', 'mkdir', 'rm', 'rmdir', 'touch', 'chmod',
     'echo', 'printf', 'cat', 'tee', 'cd', 'pushd', 'popd',
@@ -10707,12 +10715,17 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // A program this segment runs writes what it likes: a script may link an
     // outside program into a tree the next segment copies, and nothing in the
     // command text says so (r53). Recorded, not guessed.
-    if (RUNS_CODE.has(verb)) {
-      if (extractedAny) {
-        return refuse('this command unpacks an archive and then runs a program, so what the program does is decided by the archive, not by the text')
-      }
-      ranProgram = true
+    // Listing the interpreters is endless (`tclsh`, `lua`, `awk`, `R`, `make`,
+    // `npm` …), so after an unpack the question is asked the other way round: only
+    // file plumbing may follow, and anything else counts as a program (r61, r73).
+    // A second archive beside the first adds nothing the text does not show — it
+    // is still an archive, and where it lands is checked below — so extraction
+    // itself stays allowed after an unpack.
+    if (extractedAny && !PLUMBING.has(verb) && !AFTER_UNPACK_READS.has(verb) &&
+        !extractsArchive(verb, words.slice(i + 1))) {
+      return refuse('this command unpacks an archive and then runs a program, so what the program does is decided by the archive, not by the text')
     }
+    if (RUNS_CODE.has(verb)) ranProgram = true
     // `cd -`, `pushd` with no operand, `dirs`, an operand the text cannot
     // resolve: where this segment runs is not in the text, so nothing it writes,
     // links, configures or runs can be judged — not only its git discovery
