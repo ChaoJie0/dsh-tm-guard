@@ -10770,10 +10770,12 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       for (const d of pv.split(':')) {
         const dirPath = d === '' ? base : isAbsolute(d) ? d : resolve(base, d)
         const dk = stripPrivate(dirPath.replace(/\/+$/, ''))
+        const dkReal = foldCase(stripPrivate(realPath(dk)))
         // A directory this command produced comes earlier in PATH than the
         // system one, and the file lands there only at run time: the trusted
         // hit behind it settles nothing (r79).
-        if (underCreatedAny(dk) || underUnpacked(dk) || underUnpacked(foldCase(stripPrivate(realPath(dk))))) {
+        if (underCreatedAny(dk) || underUnpacked(dk) ||
+            underCreatedAny(dkReal) || underUnpacked(dkReal)) {
           producedBefore = true
         }
         if (lstatSync(join(dirPath, word), { throwIfNoEntry: false })) { hit = dirPath; break }

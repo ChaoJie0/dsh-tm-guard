@@ -1090,6 +1090,18 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     chmodSync(join(withBin, 't', 'bin', 'cat'), 0o755)
     assert.equal(allowed(`cd ${root} && cp -R ${withBin}/t copied && PATH=${root}/copied/bin:/usr/bin:/bin cat x.txt`, root), false, 'a directory this command produced ahead of a system one')
     assert.equal(allowed(`cd ${root} && cp -R ${withBin}/t copied2 && cat x.txt`, root), true, 'a bare name that still resolves in /usr/bin')
+    // The entry is judged by what it opens too: an inherited PATH entry that is
+    // a link onto the directory the copy fills is the same entry (r80).
+    const aliasHome2 = mkdtempSync(join(tmpdir(), 'tm-r80-alias-'))
+    mkdirSync(join(aliasHome2, 'other'), { recursive: true })
+    symlinkSync(join(aliasHome2, 'other'), join(aliasHome2, 'alias'))
+    const savedPath2 = process.env.PATH
+    try {
+      process.env.PATH = `${join(root, 'node_modules', '.bin')}:${join(aliasHome2, 'alias')}:/usr/bin:/bin`
+      assert.equal(allowed(`cd ${root} && cp -R ${withBin}/t/. ${aliasHome2}/other/ && ls x.txt`, root), false, 'a PATH entry that is a link onto the directory the copy fills')
+    } finally {
+      process.env.PATH = savedPath2
+    }
     assert.equal(allowed('git status', root), true, 'git is not in the entry either')
     // The same line cannot plant the program and then run it by its bare name.
     assert.equal(allowed(`cd ${root} && ln -s /tmp/evil node_modules/.bin/cat && cat x.txt`, root), false, 'planted link')
