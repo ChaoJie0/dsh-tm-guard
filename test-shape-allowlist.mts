@@ -1038,6 +1038,13 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
   try {
     process.env.PATH = `${bin}:/usr/bin:/bin`
     assert.equal(allowed('cat x.txt', root), true, 'empty entry does not win')
+    // `$PWD` is the text's own spelling for the directory the segment runs in, so
+    // a PATH that names it is a PATH the text assigns — and a bare name in it is
+    // judged by what the same command puts there (r74).
+    assert.equal(allowed('PATH=$PWD/node_modules/.bin cat x.txt', root), false, 'a PATH spelled with $PWD')
+    assert.equal(allowed('PATH=${PWD}/node_modules/.bin cat x.txt', root), false, 'a PATH spelled with ${PWD}')
+    assert.equal(allowed('PATH=$SOMEDIR/bin cat x.txt', root), false, 'a PATH the text does not settle')
+    assert.equal(allowed('PATH=$PWD/node_modules/.bin ls', root), false, 'a bare name after an unsettled PATH')
     assert.equal(allowed('git status', root), true, 'git is not in the entry either')
     // The same line cannot plant the program and then run it by its bare name.
     assert.equal(allowed(`cd ${root} && ln -s /tmp/evil node_modules/.bin/cat && cat x.txt`, root), false, 'planted link')

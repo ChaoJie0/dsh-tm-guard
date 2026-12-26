@@ -15,7 +15,7 @@
  */
 
 import { basename, dirname, join, relative, resolve } from 'node:path'
-import { SYSTEM_PATH_DIRS, checkAssignments, checkGit, checkShape, createdByRedirect, createdNames, inheritedWorkspacePathDirs, pathAssignment, trustedSystemDir } from './allowlist.ts'
+import { SYSTEM_PATH_DIRS, checkAssignments, checkGit, checkShape, createdByRedirect, createdNames, inheritedWorkspacePathDirs, pathAssignment, pathAssignmentEx, trustedSystemDir } from './allowlist.ts'
 import { closeSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
 
 export type OpCategory =
@@ -10649,6 +10649,12 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     'sort', 'jq', 'md5', 'shasum', 'sha256sum', 'grep', 'rg', 'sed', 'awk',
     'xxd', 'od', 'strings', 'cp', 'install',
   ])
+  const SHELL_BUILTINS = new Set([
+    'cd', 'pushd', 'popd', 'dirs', 'echo', 'printf', 'export', 'unset', 'set',
+    'pwd', 'true', 'false', 'test', '[', 'exec', 'eval', 'source', '.', 'type',
+    'hash', 'alias', 'unalias', 'umask', 'read', 'shift', 'wait', 'exit',
+    'return', 'trap', 'jobs', 'bg', 'fg', 'times', 'ulimit', 'command', 'builtin',
+  ])
   const SCRIPT_RUNNERS = new Set([
     'bash', 'sh', 'dash', 'ksh', 'zsh', 'node', 'nodejs', 'python', 'python3',
     'ruby', 'perl', 'php', 'deno', 'bun', 'osascript', 'lua', 'tclsh',
@@ -10657,6 +10663,11 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // a shell; carrying it per segment let `PATH=bin && cat` pick up a workspace
   // program (r17 A6).
   let carriedPath: string | undefined
+  // A PATH the text sets but does not settle (`$VAR`, a glob) decides which
+  // program a bare name runs — the shell's answer, not the text's. Refused
+  // rather than guessed; `$PWD` and `$HOME` are the text's own spelling and are
+  // resolved (r74).
+  let pathUnsettled = false
   // A `cd` whose result the text cannot settle (`cd -`, `popd`, `$VAR`) makes
   // the next segment's directory unknown; git discovery depends on it, so a git
   // segment in that state is refused rather than guessed (r18 N2).
@@ -10704,7 +10715,10 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         return refuse(`${r} has more than one link, so the file this command writes may be a repository file under another name`)
       }
     }
-    const segmentPath = pathAssignment(assigns)
+    const pathDetail = pathAssignmentEx(assigns, base)
+    const segmentPath = pathDetail.value
+    if (pathDetail.unresolved) pathUnsettled = true
+    else if (segmentPath !== null) pathUnsettled = false
     if (segmentPath !== null && i >= words.length) carriedPath = segmentPath
     const assignVerdict = checkAssignments(assigns)
     if (!assignVerdict.allow) return refuse(assignVerdict.reason ?? 'an assignment loads code from outside the command text')
@@ -10712,6 +10726,11 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     const word = words[i]
     const verb = (word.split('/').pop() ?? '').toLowerCase()
     if (!verb) continue
+    // The shell builtins do not come from PATH, so only a bare program word can
+    // be decided by a PATH the text does not settle.
+    if (pathUnsettled && !word.includes('/') && !SHELL_BUILTINS.has(verb)) {
+      return refuse('this command sets a PATH the text does not settle, so which program a bare name runs is not known')
+    }
     // A program this segment runs writes what it likes: a script may link an
     // outside program into a tree the next segment copies, and nothing in the
     // command text says so (r53). Recorded, not guessed.

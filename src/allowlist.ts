@@ -739,8 +739,19 @@ export function checkAssignments(assignments: string[]): ShapeVerdict {
   return ALLOW
 }
 
-/** The PATH one segment runs with, when the text sets one. */
-export function pathAssignment(assignments: string[]): string | null {
+/**
+ * The PATH one segment runs with, when the text sets one. `base` is the
+ * directory the segment runs in, which is what `$PWD` means to the shell: a
+ * `PATH=$PWD/sub` names a real directory and used to be read as "no PATH the
+ * text sets", letting an archive's `cat` in `./sub` win a bare name (r74).
+ * `unresolved` says the value still holds something the text does not settle (a
+ * `$VAR`, a glob): which program a bare name runs is then unknown, and the
+ * caller refuses rather than guesses.
+ */
+export function pathAssignmentEx(
+  assignments: string[],
+  base?: string,
+): { value: string | null; unresolved: boolean } {
   for (let i = assignments.length - 1; i >= 0; i--) {
     const a = assignments[i]
     const name = a.split('=')[0]
@@ -748,10 +759,23 @@ export function pathAssignment(assignments: string[]): string | null {
       let value = a.slice('PATH='.length)
       // `bin:$PATH` is still a literal prefix in front of the inherited path.
       value = value.replace(/\$\{PATH\}|\$PATH/g, process.env.PATH ?? '')
-      return value.includes('$') || /[*?[]/.test(value) ? null : value
+      if (base) {
+        const pwd = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        value = value.replace(/\$\{PWD\}|\$PWD/g, pwd)
+      }
+      const home = (process.env.HOME ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      value = value.replace(/\$\{HOME\}|\$HOME/g, home)
+      if (value === '~' || value.startsWith('~/')) value = home + value.slice(1)
+      const unresolved = value.includes('$') || /[*?[]/.test(value)
+      return { value: unresolved ? null : value, unresolved }
     }
   }
-  return null
+  return { value: null, unresolved: false }
+}
+
+/** The PATH one segment runs with, when the text sets one. */
+export function pathAssignment(assignments: string[], base?: string): string | null {
+  return pathAssignmentEx(assignments, base).value
 }
 
 /**

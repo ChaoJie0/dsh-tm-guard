@@ -32,7 +32,10 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   whether or not a file of that name existed there — so inside any npm script `cat`, `git`, `printf` and `git status`
   were all `unknown`. The r17 reasoning (a file can appear before the segment runs) holds for a PATH the command text
   assigns; for the inherited environment it denied the whole toolchain, including this package's own
-  `prepublishOnly` gate. Now: a PATH the text assigns keeps the strict rule (refused even when the file is absent); an
+  `prepublishOnly` gate. Now: a PATH the text assigns keeps the strict rule (refused even when the file is absent), and
+  the assignment is read the way the shell reads it — `PATH=$PWD/sub`, `PATH=${PWD}/sub` and `PATH=$HOME/bin:$PATH` name
+  the directories they name rather than escaping the rule (r74), while a `$VAR` or a glob the text does not settle
+  refuses every bare name instead of guessing; an
   inherited PATH is the environment and is not scanned entry by entry (the residual already stated in the README), and
   its workspace entries refuse a name only when the file is really there — which is also the shell's own rule. A file
   planted in `node_modules/.bin` is still refused, and that includes one line: a command that creates any name inside such
