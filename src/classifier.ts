@@ -10593,6 +10593,11 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     'python', 'python3', 'python2', 'perl', 'ruby', 'php', 'osascript', 'pwsh',
   ])
   let ranProgram = false
+  // An archive decides what is inside the directory it is unpacked into, and a
+  // program run afterwards is decided by that too: `tar -xzf evil.tgz -C sub &&
+  // bash write.sh && cat x.txt` plants the entry from the script body, which no
+  // text shows (r72). Running one and unpacking one do not mix in a single call.
+  let extractedAny = false
   // A program the same command runs writes what it likes, and the text does not
   // say where: `cp -R plain/. .` onto a PATH entry followed by `bash write.sh`,
   // `node …` or `tclsh …` that links an outside program there is one call
@@ -10702,7 +10707,12 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // A program this segment runs writes what it likes: a script may link an
     // outside program into a tree the next segment copies, and nothing in the
     // command text says so (r53). Recorded, not guessed.
-    if (RUNS_CODE.has(verb)) ranProgram = true
+    if (RUNS_CODE.has(verb)) {
+      if (extractedAny) {
+        return refuse('this command unpacks an archive and then runs a program, so what the program does is decided by the archive, not by the text')
+      }
+      ranProgram = true
+    }
     // `cd -`, `pushd` with no operand, `dirs`, an operand the text cannot
     // resolve: where this segment runs is not in the text, so nothing it writes,
     // links, configures or runs can be judged — not only its git discovery
@@ -10752,6 +10762,10 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // file (r24 N3). The directory it unpacks into counts as produced, so a
     // following `git` there is refused.
     if (extractsArchive(verb, rest)) {
+      if (ranProgram) {
+        return refuse('a program runs earlier in this command and then an archive is unpacked, so what that program wrote is not settled by the text')
+      }
+      extractedAny = true
       // An archive can carry member names that are absolute or rewritten to an
       // absolute path, so the directory `-C` names is not where the files land:
       // `tar -xPzf evil.tar -C sub` writes `<ws>/node_modules/.bin/cat` even

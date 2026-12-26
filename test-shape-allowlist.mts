@@ -1184,6 +1184,10 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     // A second archive into a directory the first one filled (r71).
     assert.equal(allowed(`cd ${plantTree} && tar -xzf one.tgz -C sub && tar -xzf two.tgz -C sub/a && cat x.txt`, plantTree), false, 'a second archive into an unpacked directory')
     assert.equal(allowed(`cd ${plantTree} && tar -xzf one.tgz -C sub && tar -xzf two.tgz -C sub2`, plantTree), true, 'a second archive beside the first')
+    // An archive and a program in one call: the archive decides what the program
+    // does, and the program writes what no text shows (r72).
+    assert.equal(allowed(`cd ${plantTree} && tar -xzf evil.tgz -C sub && bash writebin.sh && cat x.txt`, plantTree), false, 'an archive then a program')
+    assert.equal(allowed(`cd ${plantTree} && bash writebin.sh && tar -xzf evil.tgz -C sub && cat x.txt`, plantTree), false, 'a program then an archive')
     process.env.PATH = savedOwn
     // A program later in the same command writes what it likes, so the plain
     // tree is not enough when the command also runs one (r60).
