@@ -35,7 +35,9 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   `prepublishOnly` gate. Now: a PATH the text assigns keeps the strict rule (refused even when the file is absent), and
   the assignment is read the way the shell reads it — `PATH=$PWD/sub`, `PATH=${PWD}/sub` and `PATH=$HOME/bin:$PATH` name
   the directories they name rather than escaping the rule (r74), while a `$VAR` or a glob the text does not settle
-  refuses every bare name instead of guessing; an
+  refuses every bare name instead of guessing, and a PATH entry that this command itself produced (made, or filled by
+  an archive) or that does not exist yet refuses bare names as well, judged both as spelled and by where a link opens —
+  `PATH=outer cat` with `outer -> o` and `tar -xzf evil.tgz -C o` in the same call is refused (r76); an
   inherited PATH is the environment and is not scanned entry by entry (the residual already stated in the README), and
   its workspace entries refuse a name only when the file is really there — which is also the shell's own rule. A file
   planted in `node_modules/.bin` is still refused, and that includes one line: a command that creates any name inside such
