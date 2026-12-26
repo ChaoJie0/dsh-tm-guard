@@ -10688,7 +10688,13 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // disk yet (r21 N1).
   const synth = new Map<string, string>()
   const absKey = (p: string, at: string): string => {
-    const abs = p.startsWith('/') ? p : `${at.replace(/\/+$/, '')}/${p}`
+    // `$PWD`, `$HOME` and `~` are how a write names a directory the text spells
+    // elsewhere; reading them literally let a copy into a PATH entry go unseen
+    // (`cp -R src/. $PWD/dest`) (r90).
+    let q = p
+    q = q.replace(/\$\{?PWD\}?/g, at).replace(/\$\{?HOME\}?/g, process.env.HOME ?? '/root')
+    if (q === '~' || q.startsWith('~/')) q = (process.env.HOME ?? '/root') + q.slice(1)
+    const abs = q.startsWith('/') ? q : `${at.replace(/\/+$/, '')}/${q}`
     return stripPrivate(collapseDotDot(abs)).replace(/\/+$/, '')
   }
   const READ_EXEC_VERBS = new Set([
@@ -11404,11 +11410,14 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         baseKnown = false
         if (moves.length === 1 && !moves[0].startsWith('-') && !/^[+-]\d+$/.test(moves[0]) &&
             !moves[0].includes('$') && !/[*?[]/.test(moves[0])) {
-          const t = moves[0].startsWith('~') && homeKnown ? moves[0].replace(/^~/, home) : moves[0]
+          // `~+`, `~-`, `~user` and a reassigned HOME/PWD are read the same way
+          // `cd` reads them, so `pushd ~+` is PWD and not `<home>+` (r90).
+          const e = expandPath(moves[0])
+          const direct = e.value.startsWith('/') || e.value === '.' || e.value === '..' ||
+            e.value.startsWith('./') || e.value.startsWith('../')
           // `pushd` changes directory the way `cd` does, CDPATH search included (r89).
-          const direct = t.startsWith('/') || t === '.' || t === '..' || t.startsWith('./') || t.startsWith('../')
-          if ((t.startsWith('/') || !moves[0].startsWith('~')) && !(cdpathSet(rawCommand) && !direct)) {
-            base = t.startsWith('/') ? collapseDotDot(t) : collapseDotDot(`${base}/${t}`)
+          if (e.settled && !(cdpathSet(rawCommand) && !direct)) {
+            base = collapseDotDot(resolve(base, e.value))
             baseKnown = true
           }
         }

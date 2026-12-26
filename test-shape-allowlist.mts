@@ -1148,6 +1148,10 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
       // Only `.`, `..` and an absolute name skip CDPATH; `.foo` does not (r89).
       assert.equal(allowed(`cd ${root} && CDPATH=${codeDest} cd .foo && cp -R ${codeTree}/. $PWD/ && ls x.txt`, root), false, 'a dot-name cd under a CDPATH')
       assert.equal(allowed(`cd ${root} && CDPATH=${codeDest} pushd sub && cp -R ${codeTree}/. $PWD/ && ls x.txt`, root), false, 'a pushd under a CDPATH')
+      // A PATH entry spelled with `$PWD` is the same entry (r90).
+      assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. $PWD/node_modules/.bin && cat x.txt`, root), false, 'a PATH entry spelled with $PWD')
+      // `pushd ~+` is PWD, so the copy lands where the entry is (r90).
+      assert.equal(allowed(`cd ${root} && pushd ~+ && cp -R ${codeTree}/. node_modules/.bin && cat x.txt`, root), false, 'a pushd ~+ before the copy')
       // A destination the text does settle keeps the precise reading: a bare name
       // that lands nowhere near the copy is still fine (r87).
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && /bin/cat x.txt`, root), true, 'a settled destination, spelled program')
