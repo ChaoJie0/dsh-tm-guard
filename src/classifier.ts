@@ -10535,7 +10535,15 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // the spelled name says nothing: `ln -s node_modules link && tar -C link`
   // writes the entry (r67). Where a write's destination is judged, the link the
   // command recorded is followed to its landing first.
-  const landingOf = (p: string): string => (synth.size > 0 ? expandSynth(absKey(p, base), synth) : p)
+  const landingOf = (p: string): string => {
+    if (synth.size === 0) return p
+    // Two steps: the path as it is on disk (its parent may be a link the command
+    // did not make, `sublink -> .`), then the links this command recorded under
+    // the name it actually lands on (r69).
+    const abs = resolveLanding(absKey(p, base), synth)
+    const once = expandSynth(abs, synth)
+    return once === abs ? abs : resolveLanding(once, synth)
+  }
   const plantsIntoPath = (k: string): boolean => {
     if (!k) return false
     const dirs = (pathDirs ??= inheritedWorkspacePathDirs(base, root).map(realPath))
@@ -10936,7 +10944,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       // node_modules link && cp -R plain/. link` names a directory that does
       // not exist yet when the copy is judged, so the copy is judged on where
       // the link will land (r66).
-      const kLand = synth.size > 0 ? expandSynth(k, synth) : k
+      const kLand = landingOf(k)
       if (recursive && srcIsTree && (verb === 'cp' || verb === 'mv' || verb === 'install') && unpacksOverPathEntry(kLand)) {
         // A tree the same command is still adding to is not the tree on disk: one
         // segment can put a link (or a copy) under `src/` and the next copy it
@@ -11067,9 +11075,14 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           // text relative to the link's own directory: `ln -s config .git/alias`
           // names `.git/config`, not `<cwd>/config` (r22 N1).
           const linkDir = landing.slice(0, landing.lastIndexOf('/')) || '/'
+          // The kernel resolves a relative link text against the directory the
+          // link is made in as it is on disk, and that directory may itself be a
+          // link (`sublink -> .`): `cp -a rel sublink/link` then names
+          // `<root>/node_modules`, not `<root>/sublink/node_modules` (r69).
+          const linkDirReal = resolveLanding(linkDir, synth)
           const srcText = symbolic ? src : linkTextOf(src)
           const linkTarget = srcText !== null
-            ? (srcText.startsWith('/') ? stripPrivate(collapseDotDot(srcText)) : stripPrivate(collapseDotDot(`${linkDir}/${srcText}`)))
+            ? (srcText.startsWith('/') ? stripPrivate(collapseDotDot(srcText)) : stripPrivate(collapseDotDot(`${linkDirReal}/${srcText}`)))
             : resolveLanding(absKey(src, base), synth)
           // The name may sit inside a directory that is itself a link — one the
           // command made (`tmp -> .git`, then `ln -sf x tmp`) or one that was
@@ -11078,7 +11091,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           // only. Recording the spelled name as well let the substitution match
           // `tmp/x` first and read it as the link's target file, which is how a
           // pre-set `tmp -> .git` escaped (r24 N1a–N1d, r25).
-          const parentReal = resolveLanding(linkDir, synth)
+          const parentReal = linkDirReal
           const leaf = landing.split('/').pop() ?? ''
           if (parentReal !== linkDir) {
             synth.set(`${parentReal.replace(/\/+$/, '')}/${leaf}`, linkTarget)

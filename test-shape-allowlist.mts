@@ -1172,6 +1172,11 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     symlinkSync(join(plantTree, 'node_modules'), join(linkHome, 'sym'))
     assert.equal(allowed(`cd ${plantTree} && cp -a ${linkHome}/sym tmlink68 && cp -R plain_bin/. tmlink68 && cat x.txt`, plantTree), false, 'a destination that is a link copied in')
     assert.equal(allowed(`cd ${plantTree} && install ${linkHome}/sym tmlink69 && cp -R plain_bin/. tmlink69 && cat x.txt`, plantTree), false, 'a destination that is a link installed in')
+    // The link's own text is read in the directory it lands in, and a parent that
+    // is itself a link counts (r69).
+    symlinkSync('.', join(plantTree, 'tmsub'))
+    assert.equal(allowed(`cd ${plantTree} && ln -s node_modules tmsub/tmlink70 && cp -R plain_bin/. tmsub/tmlink70 && cat x.txt`, plantTree), false, 'a destination under a link that lands in the root')
+    assert.equal(allowed(`cd ${plantTree} && ln -s docs tmsub/tmlink71 && cp -R plain/docs/. tmsub/tmlink71`, plantTree), true, 'a destination under a link that lands beside the entry')
     process.env.PATH = savedOwn
     // A program later in the same command writes what it likes, so the plain
     // tree is not enough when the command also runs one (r60).
