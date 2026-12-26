@@ -10879,10 +10879,11 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     }
     const rest = words.slice(i + 1)
     // `~-` is OLDPWD and `~user` another account's home: neither is on disk here,
-    // so a write spelled that way lands where the check cannot see it — into a
-    // PATH entry as easily as anywhere else (r91).
-    if (WRITES.has(verb) && rest.some((a) => /^~-(?:$|\/)/.test(a) || /^~[A-Za-z_][^/]*(?:$|\/)/.test(a))) {
-      return refuse('a path named with an OLDPWD or another account home cannot be read, so where this write lands is not settled (shape allow-list)')
+    // so a name spelled that way lands where the check cannot see it — into a
+    // PATH entry as easily as anywhere else. Any segment, not only a write: an
+    // unpacker's `-C` writes too (r91).
+    if (rest.some((a) => /^~-(?:$|\/)/.test(a) || /^~[A-Za-z_][^/]*(?:$|\/)/.test(a))) {
+      return refuse('a path named with an OLDPWD or another account home cannot be read, so where it points is not settled (shape allow-list)')
     }
     const createdProgram = [...createdExec].some((p) => p.split('/').pop() === verb)
     if (createdProgram) {

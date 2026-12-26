@@ -1157,6 +1157,9 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
       // is refused rather than guessed (r91).
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ~-/tm-r91 && ls`, root), false, 'a write to ~-')
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ~someone/tm-r91 && ls`, root), false, 'a write to ~user')
+      // An unpacker's `-C` writes too, so the same spelling is refused there (r92).
+      assert.equal(allowed(`cd ${root} && tar -xzf /tmp/evil.tgz -C ~-/tm-r92 && cat x.txt`, root), false, 'an unpack to ~-')
+      assert.equal(allowed(`cd ${root} && unzip -o /tmp/evil.zip -d ~someone/tm-r92 && cat x.txt`, root), false, 'an unpack to ~user')
       // A destination the text does settle keeps the precise reading: a bare name
       // that lands nowhere near the copy is still fine (r87).
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && /bin/cat x.txt`, root), true, 'a settled destination, spelled program')
