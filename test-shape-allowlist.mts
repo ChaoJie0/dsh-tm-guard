@@ -1152,6 +1152,11 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. $PWD/node_modules/.bin && cat x.txt`, root), false, 'a PATH entry spelled with $PWD')
       // `pushd ~+` is PWD, so the copy lands where the entry is (r90).
       assert.equal(allowed(`cd ${root} && pushd ~+ && cp -R ${codeTree}/. node_modules/.bin && cat x.txt`, root), false, 'a pushd ~+ before the copy')
+      assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ~+/node_modules/.bin && cat x.txt`, root), false, 'a PATH entry spelled with ~+')
+      // `~-` and `~user` name directories the text cannot read, so a write there
+      // is refused rather than guessed (r91).
+      assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ~-/tm-r91 && ls`, root), false, 'a write to ~-')
+      assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ~someone/tm-r91 && ls`, root), false, 'a write to ~user')
       // A destination the text does settle keeps the precise reading: a bare name
       // that lands nowhere near the copy is still fine (r87).
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && /bin/cat x.txt`, root), true, 'a settled destination, spelled program')

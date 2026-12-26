@@ -10693,6 +10693,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // (`cp -R src/. $PWD/dest`) (r90).
     let q = p
     q = q.replace(/\$\{?PWD\}?/g, at).replace(/\$\{?HOME\}?/g, process.env.HOME ?? '/root')
+    if (q === '~+' || q.startsWith('~+/')) q = at + q.slice(2)
     if (q === '~' || q.startsWith('~/')) q = (process.env.HOME ?? '/root') + q.slice(1)
     const abs = q.startsWith('/') ? q : `${at.replace(/\/+$/, '')}/${q}`
     return stripPrivate(collapseDotDot(abs)).replace(/\/+$/, '')
@@ -10877,6 +10878,12 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       return refuse('the directory this command runs in is not settled by the text, so what this segment does cannot be checked')
     }
     const rest = words.slice(i + 1)
+    // `~-` is OLDPWD and `~user` another account's home: neither is on disk here,
+    // so a write spelled that way lands where the check cannot see it — into a
+    // PATH entry as easily as anywhere else (r91).
+    if (WRITES.has(verb) && rest.some((a) => /^~-(?:$|\/)/.test(a) || /^~[A-Za-z_][^/]*(?:$|\/)/.test(a))) {
+      return refuse('a path named with an OLDPWD or another account home cannot be read, so where this write lands is not settled (shape allow-list)')
+    }
     const createdProgram = [...createdExec].some((p) => p.split('/').pop() === verb)
     if (createdProgram) {
       return refuse(`this command creates a program named ${verb} and then runs it, so what runs is not the file the check saw`)
