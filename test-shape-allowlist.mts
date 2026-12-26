@@ -1135,6 +1135,13 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
       // lands and the destination counts as across the boundary (r85).
       process.env.PATH = `${join(root, 'node_modules', '.bin')}:${codeDest}:/usr/bin:/bin`
       assert.equal(allowed(`cd ${root} && PWD=${codeDest} && cp -R ${codeTree}/. $PWD/ && ls x.txt`, root), false, 'a $PWD the command reassigns')
+      // `~-` is OLDPWD and `~user` another account's home: the text does not say
+      // where either points, so the destination is unsettled as well (r87).
+      assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ~-/tm-r87-dest && ls x.txt`, root), false, 'a destination spelled with ~-')
+      assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ~someone/tm-r87-dest && ls x.txt`, root), false, 'a destination spelled with ~user')
+      // A destination the text does settle keeps the precise reading: a bare name
+      // that lands nowhere near the copy is still fine (r87).
+      assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && /bin/cat x.txt`, root), true, 'a settled destination, spelled program')
     } finally {
       process.env.PATH = savedPath3
     }

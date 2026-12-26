@@ -10631,6 +10631,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // Where a tree that crossed the boundary landed is not in the text: a bare
   // name may be the copy's own program whatever PATH entry it comes from (r85).
   let destUnknown = false
+  // Whether the copy's destination is outside the workspace. Set by the copy
+  // branch below, read by the bare-name rule above it in the source (r87).
+  let destOutside = false
   // A program the same command runs writes what it likes, and the text does not
   // say where: `cp -R plain/. .` onto a PATH entry followed by `bash write.sh`,
   // `node …` or `tclsh …` that links an outside program there is one call
@@ -10777,6 +10780,20 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // working because `cat` is `/usr/bin/cat` (r79).
     if ((extractedAny || wroteTreeFromOutside) && !word.includes('/') && !SHELL_BUILTINS.has(verb)) {
       const pv = segmentPath ?? carriedPath ?? process.env.PATH ?? ''
+      // Where a tree that crossed out of the workspace landed cannot always be
+      // read out of the text: r81–r86 kept finding new spellings (a link that
+      // dangles until the command fills it, `$PWD` after `PWD=`, `~+`). Those
+      // where the text settles are read precisely below; when it cannot be read
+      // at all, the rule does not ask where it landed: if any entry of the PATH
+      // is not a system directory, that entry could be the one the copy filled,
+      // and a bare name is refused outright (r87). A tree that stays inside the
+      // workspace is still read precisely.
+      for (const d of destUnknown ? pv.split(':') : []) {
+        const dirPath = d === '' ? base : isAbsolute(d) ? d : resolve(base, d)
+        if (!trustedSystemDir(dirPath)) {
+          return refuse('this command unpacks an archive or copies a tree across the boundary and then runs a bare name, while PATH names a directory that is not a system one, so which program that name runs is not in the text')
+        }
+      }
       let hit: string | null = null
       let producedBefore = false
       for (const d of pv.split(':')) {
@@ -11050,7 +11067,17 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       new RegExp('(^|[\\s;&|()])' + name + '=').test(rawCommand)
     const homeDir = process.env.HOME ?? '/root'
     const expandPath = (a: string): { value: string; settled: boolean } => {
-      let v = a === '~' || a.startsWith('~/') ? homeDir + a.slice(1) : a
+      // `~+` is the shell's name for PWD and `~-` for OLDPWD; `~user` is another
+      // account's home. Only the first is readable here, and only when the
+      // command has not moved PWD itself (r86).
+      let v = a
+      if (v === '~' || v.startsWith('~/')) v = homeDir + v.slice(1)
+      else if (v === '~+' || v.startsWith('~+/')) v = pinned('PWD') ? v : base + v.slice(2)
+      else if (v.startsWith('~') && (v === '~-' || v.startsWith('~-/') || !v.slice(1).startsWith('/'))) {
+        // `~-` is OLDPWD and `~user` is another account's home: neither is
+        // readable here, and the text cannot say where they point (r87).
+        return { value: v, settled: false }
+      }
       if (!pinned('HOME')) v = v.replace(/\$\{?HOME\}?/g, homeDir)
       if (!pinned('PWD')) v = v.replace(/\$\{?PWD\}?/g, base)
       return { value: v, settled: !v.includes('$') }
@@ -11075,7 +11102,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // destination is judged as well as the source.
     const destOf = rest.filter((a) => !a.startsWith('-')).slice(-1)[0]
     const destExpanded = destOf === undefined ? null : expandPath(destOf)
-    const destOutside = destExpanded !== null && (() => {
+    destOutside = destExpanded !== null && (() => {
       if (!destExpanded.settled) return true
       const abs = realPath(resolve(base, destExpanded.value))
       return !(abs === rootHere || abs.startsWith(rootHere + '/'))
