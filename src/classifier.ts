@@ -14,6 +14,7 @@
  *   - UNKNOWN / ambiguous → deny (conservative for zero-intervention)
  */
 
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { SYSTEM_PATH_DIRS, checkAssignments, checkGit, checkShape, createdByRedirect, createdNames, inheritedWorkspacePathDirs, pathAssignment, pathAssignmentEx, trustedSystemDir } from './allowlist.ts'
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
@@ -10692,9 +10693,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // elsewhere; reading them literally let a copy into a PATH entry go unseen
     // (`cp -R src/. $PWD/dest`) (r90).
     let q = p
-    q = q.replace(/\$\{?PWD\}?/g, at).replace(/\$\{?HOME\}?/g, process.env.HOME ?? '/root')
+    q = q.replace(/\$\{?PWD\}?/g, at).replace(/\$\{?HOME\}?/g, homedir())
     if (q === '~+' || q.startsWith('~+/')) q = at + q.slice(2)
-    if (q === '~' || q.startsWith('~/')) q = (process.env.HOME ?? '/root') + q.slice(1)
+    if (q === '~' || q.startsWith('~/')) q = (homedir()) + q.slice(1)
     const abs = q.startsWith('/') ? q : `${at.replace(/\/+$/, '')}/${q}`
     return stripPrivate(collapseDotDot(abs)).replace(/\/+$/, '')
   }
@@ -11091,7 +11092,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // which makes the destination unsettled.
     const pinned = (name: string): boolean =>
       new RegExp('(^|[\\s;&|()])' + name + '=').test(rawCommand)
-    const homeDir = process.env.HOME ?? '/root'
+    const homeDir = homedir()
     const expandPath = (a: string): { value: string; settled: boolean } => {
       // `~+` is the shell's name for PWD and `~-` for OLDPWD; `~user` is another
       // account's home. Only the first is readable here, and only when the

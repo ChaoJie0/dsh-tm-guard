@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { classifyBashCommand, classifyToolCall, decide } from './src/classifier.ts'
 
@@ -1162,6 +1162,19 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
       assert.equal(allowed(`cd ${root} && unzip -o /tmp/evil.zip -d ~someone/tm-r92 && cat x.txt`, root), false, 'an unpack to ~user')
       // `$OLDPWD` is `~-` spelled another way, so it is refused the same way (r93).
       assert.equal(allowed(`cd ${root} && OLDPWD=${root} && tar -xzf /tmp/evil.tgz -C $OLDPWD/node_modules/.bin && cat x.txt`, root), false, 'an unpack to $OLDPWD')
+      // With HOME unset the shell still expands `~` (the password database's home),
+      // so the gate must read it the same way (r94).
+      const savedHome = process.env.HOME
+      try {
+        delete process.env.HOME
+        assert.equal(
+          allowed(`cd ${root} && cp -R ${codeTree}/. ~/tm-r94 && ls x.txt`, root),
+          allowed(`cd ${root} && cp -R ${codeTree}/. ${homedir()}/tm-r94 && ls x.txt`, root),
+          'a ~ with HOME unset names the same directory as the spelled home',
+        )
+      } finally {
+        if (savedHome !== undefined) process.env.HOME = savedHome
+      }
       // A destination the text does settle keeps the precise reading: a bare name
       // that lands nowhere near the copy is still fine (r87).
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && /bin/cat x.txt`, root), true, 'a settled destination, spelled program')
