@@ -11035,7 +11035,19 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // Outside means outside the workspace once the source is resolved against
     // the directory the segment runs in: after `cd /tmp/x`, the source
     // `evilrel/node_modules` is outside although no prefix says so (r47).
-    const srcOf = (a: string): string => realPath(resolve(base, a))
+    // `$HOME/dest`, `~/dest` and `$PWD/x` are where the shell puts things, and a
+    // destination the text cannot settle is treated as across the boundary: no
+    // reading of it at this moment says where the copy lands (r84).
+    const homeDir = process.env.HOME ?? '/root'
+    const expandPath = (a: string): { value: string; settled: boolean } => {
+      let v = a === '~' || a.startsWith('~/') ? homeDir + a.slice(1) : a
+      v = v.replace(/\$\{?HOME\}?/g, homeDir).replace(/\$\{?PWD\}?/g, base)
+      return { value: v, settled: !v.includes('$') }
+    }
+    const srcOf = (a: string): string => {
+      const e = expandPath(a)
+      return e.settled ? realPath(resolve(base, e.value)) : resolve(base, e.value)
+    }
     const rootHere = (rootReal ??= realPath(root))
     const fromOutside = rest.filter((a) => !a.startsWith("-")).slice(0, -1)
       .some((a) => { const abs = srcOf(a); return !(abs === rootHere || abs.startsWith(rootHere + "/")) })
@@ -11052,7 +11064,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // destination is judged as well as the source.
     const destOf = rest.filter((a) => !a.startsWith('-')).slice(-1)[0]
     const destOutside = destOf !== undefined && (() => {
-      const abs = realPath(resolve(base, destOf))
+      const e = expandPath(destOf)
+      if (!e.settled) return true
+      const abs = realPath(resolve(base, e.value))
       return !(abs === rootHere || abs.startsWith(rootHere + '/'))
     })()
     if (recursive && srcIsTree && (fromOutside || destOutside) &&
@@ -11063,7 +11077,8 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       // This is a separate set from `unpackedHere`: it settles which program a
       // bare name runs, not what later writes may touch.
       if (destOutside && destOf !== undefined) {
-        plantedHere.add(foldCase(stripPrivate(realPath(resolve(base, destOf)))))
+        const e = expandPath(destOf)
+        if (e.settled) plantedHere.add(foldCase(stripPrivate(realPath(resolve(base, e.value)))))
       }
     }
     // A tree inside the workspace can still carry an outside program: a link in

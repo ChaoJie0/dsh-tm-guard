@@ -1125,6 +1125,12 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
       process.env.PATH = `${join(root, 'node_modules', '.bin')}:${codeDest}:/usr/bin:/bin`
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && ls x.txt`, root), false, 'a workspace tree copied outside onto a PATH entry, then a bare name')
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && /bin/cat ${join(codeDest, 'ls')}`, root), true, 'a program the text spells in full is still fine')
+      // The destination is read as the shell reads it: `$HOME` and `~` are the
+      // home directory, and a destination the text cannot settle counts as
+      // across the boundary (r84).
+      process.env.PATH = `${join(root, 'node_modules', '.bin')}:${join(process.env.HOME ?? '/tmp', 'tm-r84-dest')}:/usr/bin:/bin`
+      assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. $HOME/tm-r84-dest && ls x.txt`, root), false, 'a destination spelled with $HOME')
+      assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. $SOMEWHERE/tm-r84-dest && ls x.txt`, root), false, 'a destination the text does not settle')
     } finally {
       process.env.PATH = savedPath3
     }
