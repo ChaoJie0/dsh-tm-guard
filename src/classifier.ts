@@ -16,7 +16,7 @@
 
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { SYSTEM_PATH_DIRS, checkAssignments, checkGit, checkShape, createdByRedirect, createdNames, inheritedWorkspacePathDirs, pathAssignment, pathAssignmentEx, trustedSystemDir } from './allowlist.ts'
-import { closeSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
 
 export type OpCategory =
   | 'read'
@@ -10730,6 +10730,22 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // be decided by a PATH the text does not settle.
     if (pathUnsettled && !word.includes('/') && !SHELL_BUILTINS.has(verb)) {
       return refuse('this command sets a PATH the text does not settle, so which program a bare name runs is not known')
+    }
+    // A PATH entry this command itself just produced says nothing about what is
+    // in it: the archive decides, links included — `tar -xzf outlink.tar -C
+    // /tmp/o` puts `a -> <ws>/sub` there, and `PATH=/tmp/o/a cat` then runs the
+    // workspace's `cat` (r75). Judged by where the entry is now; an entry that
+    // does not exist yet is the same unknown.
+    if (!word.includes('/') && !SHELL_BUILTINS.has(verb)) {
+      const assignedPath = segmentPath ?? carriedPath
+      if (assignedPath !== null && assignedPath !== undefined) {
+        for (const d of assignedPath.split(':')) {
+          const dirKey = absKey(d === '' ? '.' : d, base)
+          if (createdAny.has(dirKey) || underUnpacked(dirKey) || !existsSync(dirKey)) {
+            return refuse('a PATH this command assigns names a directory it just produced (or one that does not exist), so which program a bare name runs is not in the text')
+          }
+        }
+      }
     }
     // A program this segment runs writes what it likes: a script may link an
     // outside program into a tree the next segment copies, and nothing in the

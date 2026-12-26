@@ -1045,6 +1045,17 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     assert.equal(allowed('PATH=${PWD}/node_modules/.bin cat x.txt', root), false, 'a PATH spelled with ${PWD}')
     assert.equal(allowed('PATH=$SOMEDIR/bin cat x.txt', root), false, 'a PATH the text does not settle')
     assert.equal(allowed('PATH=$PWD/node_modules/.bin ls', root), false, 'a bare name after an unsettled PATH')
+    // A PATH entry this command produced says nothing about what is in it: an
+    // archive can put a link to the workspace there (r75).
+    const outHome = mkdtempSync(join(tmpdir(), 'tm-r75-out-'))
+    mkdirSync(join(outHome, 'bin'), { recursive: true })
+    assert.equal(allowed(`cd ${root} && PATH=${outHome}/bin:/usr/bin:/bin cat x.txt`, root), true, 'an outside PATH entry that is already there')
+    assert.equal(allowed(`cd ${root} && mkdir -p ${outHome}/made && PATH=${outHome}/made cat x.txt`, root), false, 'a PATH entry the command makes')
+    const linkSrc = join(outHome, 'src')
+    mkdirSync(join(linkSrc, 'ext'), { recursive: true })
+    symlinkSync(join(root, 'node_modules', '.bin'), join(linkSrc, 'ext', 'a'))
+    execFileSync('tar', ['-czf', join(outHome, 'o.tgz'), '-C', linkSrc, 'ext'])
+    assert.equal(allowed(`cd ${root} && tar -xzf ${join(outHome, 'o.tgz')} -C ${outHome} && PATH=${outHome}/ext/a cat x.txt`, root), false, 'a PATH entry an archive filled with a link back')
     assert.equal(allowed('git status', root), true, 'git is not in the entry either')
     // The same line cannot plant the program and then run it by its bare name.
     assert.equal(allowed(`cd ${root} && ln -s /tmp/evil node_modules/.bin/cat && cat x.txt`, root), false, 'planted link')
