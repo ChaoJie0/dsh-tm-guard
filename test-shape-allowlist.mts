@@ -1143,6 +1143,8 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
       // what the tilde names too (r87).
       assert.equal(allowed(`cd ${root} && HOME=${codeDest} && cp -R ${codeTree}/. ~/ && ls x.txt`, root), false, 'a ~ after HOME is reassigned')
       assert.equal(allowed(`cd ${root} && PWD=${codeDest} && cp -R ${codeTree}/. ~+/ && ls x.txt`, root), false, 'a ~+ after PWD is reassigned')
+      // `CDPATH` sends a relative `cd` somewhere the text does not name (r88).
+      assert.equal(allowed(`cd ${root} && CDPATH=${codeDest} cd sub && cp -R ${codeTree}/. $PWD/ && ls x.txt`, root), false, 'a relative cd under a CDPATH the text sets')
       // A destination the text does settle keeps the precise reading: a bare name
       // that lands nowhere near the copy is still fine (r87).
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && /bin/cat x.txt`, root), true, 'a settled destination, spelled program')

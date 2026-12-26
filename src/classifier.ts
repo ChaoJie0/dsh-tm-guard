@@ -10486,6 +10486,17 @@ function extractionTargets(
   return out
 }
 
+function cdpathSet(rawCommand: string): boolean {
+  // The shell searches CDPATH for a relative `cd`, so a non-empty list moves the
+  // directory the text seems to name. An inherited CDPATH is invisible here, and
+  // a list the text assigns is not read either; either way the next directory is
+  // not the one spelled (r88).
+  const env = process.env.CDPATH
+  if (typeof env === 'string' && env.length > 0) return true
+  const m = /(?:^|[\s;&|()`])CDPATH=([^\s;&|()`]*)/.exec(rawCommand)
+  return m !== null && m[1].length > 0
+}
+
 function checkShapeGate(rawCommand: string, baseDir: string, root: string): ClassifyResult | null {
   // The directory a segment runs in decides which `git` hooks are consulted and
   // which PATH entries shadow a program name, so `cd` is followed here too.
@@ -11440,15 +11451,24 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           baseKnown = homeKnown
           if (homeKnown) base = collapseDotDot(target.replace(/^~/, home))
         } else {
-          const next = target.startsWith('/') ? collapseDotDot(target) : collapseDotDot(`${base}/${target}`)
-          // The shell's `cd` fails and leaves the directory where it was when the
-          // target is not a directory, so the next segment still runs in `base`
-          // (r22 N2). A directory this same command creates counts.
-          const exists = statSync(resolveLanding(expandSynth(next, synth), synth), { throwIfNoEntry: false })?.isDirectory() ?? false
-          if (!exists && !createdAny.has(next)) {
+          // `CDPATH` makes a relative `cd` search that list first, and the list is
+          // either inherited or assigned by this text; neither is read here, so a
+          // relative target no longer says where the shell goes (r88).
+          const cdpath = cdpathSet(rawCommand)
+          const cdpathWins = cdpath && !target.startsWith('/') && !target.startsWith('.')
+          if (cdpathWins) {
             baseKnown = false
           } else {
-            base = next
+            const next = target.startsWith('/') ? collapseDotDot(target) : collapseDotDot(`${base}/${target}`)
+            // The shell's `cd` fails and leaves the directory where it was when the
+            // target is not a directory, so the next segment still runs in `base`
+            // (r22 N2). A directory this same command creates counts.
+            const exists = statSync(resolveLanding(expandSynth(next, synth), synth), { throwIfNoEntry: false })?.isDirectory() ?? false
+            if (!exists && !createdAny.has(next)) {
+              baseKnown = false
+            } else {
+              base = next
+            }
           }
         }
       }
