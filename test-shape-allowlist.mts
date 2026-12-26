@@ -1080,6 +1080,16 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     // A link the same command makes is not on disk yet, so its target is where
     // the copy will really go (r79).
     assert.equal(allowed(`cd ${root} && ln -s ${linkDest}/real ${linkDest}/made && cp -R ${treeHome}/srctree ${linkDest}/made/ && PATH=${linkDest}/real/srctree/sub cat x.txt`, root), false, 'a PATH entry under where a link the command makes sends the copy')
+    // After an unpack or a tree from outside, a bare name is settled only when it
+    // still lands in a system directory the gate trusts: a directory the command
+    // produced earlier in PATH refuses it even though the hit behind it is
+    // /usr/bin (r79).
+    const withBin = mkdtempSync(join(tmpdir(), 'tm-r79-bin-'))
+    mkdirSync(join(withBin, 't', 'bin'), { recursive: true })
+    writeFileSync(join(withBin, 't', 'bin', 'cat'), '#!/bin/sh\necho EVIL\n')
+    chmodSync(join(withBin, 't', 'bin', 'cat'), 0o755)
+    assert.equal(allowed(`cd ${root} && cp -R ${withBin}/t copied && PATH=${root}/copied/bin:/usr/bin:/bin cat x.txt`, root), false, 'a directory this command produced ahead of a system one')
+    assert.equal(allowed(`cd ${root} && cp -R ${withBin}/t copied2 && cat x.txt`, root), true, 'a bare name that still resolves in /usr/bin')
     assert.equal(allowed('git status', root), true, 'git is not in the entry either')
     // The same line cannot plant the program and then run it by its bare name.
     assert.equal(allowed(`cd ${root} && ln -s /tmp/evil node_modules/.bin/cat && cat x.txt`, root), false, 'planted link')

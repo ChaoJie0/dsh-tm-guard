@@ -14,7 +14,7 @@
  *   - UNKNOWN / ambiguous → deny (conservative for zero-intervention)
  */
 
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { SYSTEM_PATH_DIRS, checkAssignments, checkGit, checkShape, createdByRedirect, createdNames, inheritedWorkspacePathDirs, pathAssignment, pathAssignmentEx, trustedSystemDir } from './allowlist.ts'
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
 
@@ -10511,6 +10511,23 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     for (const u of unpackedHere) if (f === u || f.startsWith(`${u}/`)) return true
     return false
   }
+  // A directory this command made, anywhere under one it made: `cp -R tree
+  // /tmp/x` makes `/tmp/x` and everything below, judged by its spelling, by
+  // what a link opens, and by the landing of a link the command records (r77,
+  // r78, r79).
+  const underCreatedAny = (p2: string): boolean => {
+    if (createdAny.size === 0) return false
+    const f = foldCase(p2)
+    for (const c of createdAny) {
+      const fc = foldCase(c)
+      const fr = foldCase(stripPrivate(realPath(c)))
+      const fl = foldCase(landingOf(c))
+      for (const k of [fc, fr, fl]) {
+        if (f === k || f.startsWith(`${k}/`)) return true
+      }
+    }
+    return false
+  }
   const WRITES = new Set(['cp', 'mv', 'ln', 'install', 'tee', 'mkdir', 'touch', 'chmod'])
   // A name written into a PATH entry that sits inside the workspace is a program
   // the next segment can run by its bare name. The inherited PATH is judged by
@@ -10598,6 +10615,10 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // bash write.sh && cat x.txt` plants the entry from the script body, which no
   // text shows (r72). Running one and unpacking one do not mix in a single call.
   let extractedAny = false
+  // A tree copied or moved from outside the workspace carries names the text
+  // does not show, links included: after that, a bare name's winner is decided
+  // by the tree, not by the text (r79).
+  let wroteTreeFromOutside = false
   // A program the same command runs writes what it likes, and the text does not
   // say where: `cp -R plain/. .` onto a PATH entry followed by `bash write.sh`,
   // `node …` or `tclsh …` that links an outside program there is one call
@@ -10736,6 +10757,31 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // /tmp/o` puts `a -> <ws>/sub` there, and `PATH=/tmp/o/a cat` then runs the
     // workspace's `cat` (r75). Judged by where the entry is now; an entry that
     // does not exist yet is the same unknown.
+    // After an unpack, or after a tree came in from outside, a bare name's
+    // winner is not settled by the text at all — the archive or the tree
+    // decides, links included. Such a name is allowed only when it still lands
+    // in a system directory the gate trusts; `tar -xzf evil.tgz -C sub && cat`
+    // is refused, while `tar -xzf pkg.tgz -C sub && cat sub/README` keeps
+    // working because `cat` is `/usr/bin/cat` (r79).
+    if ((extractedAny || wroteTreeFromOutside) && !word.includes('/') && !SHELL_BUILTINS.has(verb)) {
+      const pv = segmentPath ?? carriedPath ?? process.env.PATH ?? ''
+      let hit: string | null = null
+      let producedBefore = false
+      for (const d of pv.split(':')) {
+        const dirPath = d === '' ? base : isAbsolute(d) ? d : resolve(base, d)
+        const dk = stripPrivate(dirPath.replace(/\/+$/, ''))
+        // A directory this command produced comes earlier in PATH than the
+        // system one, and the file lands there only at run time: the trusted
+        // hit behind it settles nothing (r79).
+        if (underCreatedAny(dk) || underUnpacked(dk) || underUnpacked(foldCase(stripPrivate(realPath(dk))))) {
+          producedBefore = true
+        }
+        if (lstatSync(join(dirPath, word), { throwIfNoEntry: false })) { hit = dirPath; break }
+      }
+      if (hit === null || producedBefore || !trustedSystemDir(hit)) {
+        return refuse('this command unpacks an archive or copies a tree from outside and then runs a bare name, so which program that name runs is not in the text')
+      }
+    }
     if (!word.includes('/') && !SHELL_BUILTINS.has(verb)) {
       const assignedPath = segmentPath ?? carriedPath
       if (assignedPath !== null && assignedPath !== undefined) {
@@ -10750,26 +10796,8 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           // archive's link rides along inside: the entry is a directory this
           // command produced even when only its ancestor is in `createdAny`
           // (r77).
-          // A directory the command made through a link is really made at the
-          // link's target, so both spellings of a created name count (r78).
-          const underCreated = (p2: string): boolean => {
-            const f = foldCase(p2)
-            for (const c of createdAny) {
-              const fc = foldCase(c)
-              const fr = foldCase(stripPrivate(realPath(c)))
-              // A link the *same* command makes is not on disk yet, so `ln -s
-              // real link && cp -R t link/` writes under `real` while
-              // `createdAny` holds `link`: the landing the text spells out
-              // counts too (r79).
-              const fl = foldCase(landingOf(c))
-              for (const k of [fc, fr, fl]) {
-                if (f === k || f.startsWith(`${k}/`)) return true
-              }
-            }
-            return false
-          }
-          if (underCreated(dirKey) || underUnpacked(dirKey) ||
-              underCreated(dirReal) || underUnpacked(dirReal) || !existsSync(dirKey)) {
+          if (underCreatedAny(dirKey) || underUnpacked(dirKey) ||
+              underCreatedAny(dirReal) || underUnpacked(dirReal) || !existsSync(dirKey)) {
             return refuse('a PATH this command assigns names a directory it just produced (or one that does not exist), so which program a bare name runs is not in the text')
           }
         }
@@ -11002,6 +11030,8 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       const st = statSync(srcOf(a), { throwIfNoEntry: false })
       return st ? st.isDirectory() : false
     })
+    if (recursive && srcIsTree && fromOutside &&
+        (verb === 'cp' || verb === 'mv' || verb === 'install')) wroteTreeFromOutside = true
     // A tree inside the workspace can still carry an outside program: a link in
     // it resolves wherever it points, and `cp -R` copies the link as it is, so
     // `src/node_modules/.bin/cat -> /tmp/evil` copied onto the entry runs EVIL

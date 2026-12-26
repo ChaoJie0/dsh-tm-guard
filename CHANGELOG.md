@@ -36,7 +36,7 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   the assignment is read the way the shell reads it — `PATH=$PWD/sub`, `PATH=${PWD}/sub` and `PATH=$HOME/bin:$PATH` name
   the directories they name rather than escaping the rule (r74), while a `$VAR` or a glob the text does not settle
   refuses every bare name instead of guessing, and a PATH entry that this command itself produced (made, or filled by
-  an archive, or anywhere under one, and the landing of a link the same command makes counts as where the copy really went) or that does not exist yet refuses bare names as well, judged both as spelled and by where a link opens —
+  an archive, or anywhere under one, and the landing of a link the same command makes counts as where the copy really went) or that does not exist yet refuses bare names as well, and after an unpack or a tree from outside a bare name is settled only when it still lands in a trusted system directory — a directory the command produced earlier in PATH refuses it even with `/usr/bin` behind it (r79), judged both as spelled and by where a link opens —
   `PATH=outer cat` with `outer -> o` and `tar -xzf evil.tgz -C o` in the same call is refused (r76); an
   inherited PATH is the environment and is not scanned entry by entry (the residual already stated in the README), and
   its workspace entries refuse a name only when the file is really there — which is also the shell's own rule. A file
