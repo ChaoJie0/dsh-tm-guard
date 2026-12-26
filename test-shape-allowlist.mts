@@ -1111,6 +1111,14 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     try {
       process.env.PATH = `${join(root, 'node_modules', '.bin')}:${join(dangling, 'alias')}:/usr/bin:/bin`
       assert.equal(allowed(`cd ${root} && mkdir -p ${dangling}/later && tar -xzf ${join(outHome, 'o.tgz')} -C ${dangling}/later && cat x.txt`, root), false, 'a PATH link that dangles now and is filled here')
+      // Code that arrives as a tree rather than an archive is the same thing: a
+      // script inside it is not in the text, so nothing that runs code may
+      // follow the copy (r82).
+      const codeTree = mkdtempSync(join(tmpdir(), 'tm-r82-code-'))
+      writeFileSync(join(codeTree, 'ls'), ['#!/bin/sh', 'echo x', ''].join('\n'))
+      const codeDest = mkdtempSync(join(tmpdir(), 'tm-r82-dest-'))
+      assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && sh ${join(codeDest, 'ls')}`, root), false, 'a script from a copied-in tree')
+      assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && cat ${join(codeDest, 'ls')}`, root), true, 'reading a copied-in file')
     } finally {
       process.env.PATH = savedPath3
     }

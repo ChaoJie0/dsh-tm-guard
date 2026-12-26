@@ -10818,9 +10818,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // A second archive beside the first adds nothing the text does not show — it
     // is still an archive, and where it lands is checked below — so extraction
     // itself stays allowed after an unpack.
-    if (extractedAny && !PLUMBING.has(verb) && !AFTER_UNPACK_READS.has(verb) &&
-        !extractsArchive(verb, words.slice(i + 1))) {
-      return refuse('this command unpacks an archive and then runs a program, so what the program does is decided by the archive, not by the text')
+    if ((extractedAny || wroteTreeFromOutside) && !PLUMBING.has(verb) &&
+        !AFTER_UNPACK_READS.has(verb) && !extractsArchive(verb, words.slice(i + 1))) {
+      return refuse('this command brings in a tree and then runs a program, so what the program does is decided by that tree, not by the text')
     }
     if (RUNS_CODE.has(verb)) ranProgram = true
     // `cd -`, `pushd` with no operand, `dirs`, an operand the text cannot
