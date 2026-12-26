@@ -1181,6 +1181,9 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     // the directory it was unpacked into is refused (r70).
     assert.equal(allowed(`cd ${plantTree} && tar -xzf pkg.tgz -C sub && cp -a x sub/a/link && cp -R plain_bin/. sub/a/link && cat x.txt`, plantTree), false, 'a write under a directory an archive was unpacked into')
     assert.equal(allowed(`cd ${plantTree} && tar -xzf pkg.tgz -C sub && cp -R plain/docs/. dist_tm2`, plantTree), true, 'a write beside the unpacked directory')
+    // A second archive into a directory the first one filled (r71).
+    assert.equal(allowed(`cd ${plantTree} && tar -xzf one.tgz -C sub && tar -xzf two.tgz -C sub/a && cat x.txt`, plantTree), false, 'a second archive into an unpacked directory')
+    assert.equal(allowed(`cd ${plantTree} && tar -xzf one.tgz -C sub && tar -xzf two.tgz -C sub2`, plantTree), true, 'a second archive beside the first')
     process.env.PATH = savedOwn
     // A program later in the same command writes what it likes, so the plain
     // tree is not enough when the command also runs one (r60).

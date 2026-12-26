@@ -10505,6 +10505,13 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // decides what is inside them, including links, and the text does not say. A
   // later write under one lands wherever that link points (r70).
   const unpackedHere = new Set<string>()
+  const underUnpacked = (p: string): boolean => {
+    if (unpackedHere.size === 0) return false
+    const f = foldCase(p)
+    for (const u of unpackedHere) if (f === u || f.startsWith(`${u}/`)) return true
+    return false
+  }
+  const WRITES = new Set(['cp', 'mv', 'ln', 'install', 'tee', 'mkdir', 'touch', 'chmod'])
   // A name written into a PATH entry that sits inside the workspace is a program
   // the next segment can run by its bare name. The inherited PATH is judged by
   // the file that is there (r42), so the file has to be refused at the write —
@@ -10801,12 +10808,19 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           ? a.replace(/^--?[A-Za-z-]+=?/, '')
           : a.includes('=') && a.startsWith('--') ? a.slice(a.indexOf('=') + 1) : a
         if (!word || word.startsWith('-')) continue
-        if (plantsIntoPath(landingOf(resolve(base, word)))) {
+        const wordLand = landingOf(resolve(base, word))
+        if (plantsIntoPath(wordLand)) {
           return refuse(`this command unpacks through ${word}, a PATH entry inside the workspace, so a later segment runs what it holds by its bare name`)
+        }
+        if (WRITES.has(verb) && underUnpacked(wordLand)) {
+          return refuse(`this command writes under a directory an archive was unpacked into, so a link the archive brought decides where the write lands`)
         }
       }
       for (const d of extractionTargets(rest, base, absKey, verb)) {
         const dLand = landingOf(d)
+        if (underUnpacked(dLand)) {
+          return refuse(`this command unpacks an archive into a directory an earlier segment filled, so a link that archive brought decides where these files land`)
+        }
         if (unpacksOverPathEntry(dLand)) {
           return refuse(`this command unpacks into ${d}, and a PATH entry inside the workspace is below it, so the archive may write a program there`)
         }
@@ -10953,8 +10967,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       // `tar -xzf symparent.tar -C sub && cp -a rel sub/a/link && cp -R plain/. sub/a/link`
       // is one command: the archive may bring `sub/a -> ..`, so the write lands in
       // the root and the copy reaches the entry (r70).
-      if (unpackedHere.size > 0 && verb !== 'tar' && verb !== 'bsdtar' && verb !== 'gtar' &&
-          verb !== 'unzip' && verb !== '7z') {
+      // The unpacking verb counts too: a second archive into a directory the
+      // first one filled lands wherever the first one's links point (r71).
+      if (unpackedHere.size > 0) {
         const kf = foldCase(kLand)
         for (const u of unpackedHere) {
           if (kf === u || kf.startsWith(`${u}/`)) {
