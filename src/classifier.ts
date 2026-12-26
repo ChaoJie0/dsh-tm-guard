@@ -10505,6 +10505,15 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // decides what is inside them, including links, and the text does not say. A
   // later write under one lands wherever that link points (r70).
   const unpackedHere = new Set<string>()
+  // A directory a tree was copied into (r83): what it now holds is the tree's
+  // business, not the text's.
+  const plantedHere = new Set<string>()
+  const underPlanted = (p: string): boolean => {
+    if (plantedHere.size === 0) return false
+    const f = foldCase(p)
+    for (const u of plantedHere) if (f === u || f.startsWith(`${u}/`)) return true
+    return false
+  }
   const underUnpacked = (p: string): boolean => {
     if (unpackedHere.size === 0) return false
     const f = foldCase(p)
@@ -10777,9 +10786,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         // A directory this command produced comes earlier in PATH than the
         // system one, and the file lands there only at run time: the trusted
         // hit behind it settles nothing (r79).
-        if (underCreatedAny(dk) || underUnpacked(dk) ||
-            underCreatedAny(dkReal) || underUnpacked(dkReal) ||
-            underCreatedAny(dkLex) || underUnpacked(dkLex)) {
+        if (underCreatedAny(dk) || underUnpacked(dk) || underPlanted(dk) ||
+            underCreatedAny(dkReal) || underUnpacked(dkReal) || underPlanted(dkReal) ||
+            underCreatedAny(dkLex) || underUnpacked(dkLex) || underPlanted(dkLex)) {
           producedBefore = true
         }
         if (lstatSync(join(dirPath, word), { throwIfNoEntry: false })) { hit = dirPath; break }
@@ -11036,8 +11045,27 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       const st = statSync(srcOf(a), { throwIfNoEntry: false })
       return st ? st.isDirectory() : false
     })
-    if (recursive && srcIsTree && fromOutside &&
-        (verb === 'cp' || verb === 'mv' || verb === 'install')) wroteTreeFromOutside = true
+    // A tree the command writes somewhere else is the same problem whichever
+    // side of the boundary it came from: `/tmp` alias -> `/tmp/other`, then
+    // `cp -R src/. /tmp/other/ && ls` runs the workspace script the copy left
+    // there (r83). What the copy puts there is not in the text, so the
+    // destination is judged as well as the source.
+    const destOf = rest.filter((a) => !a.startsWith('-')).slice(-1)[0]
+    const destOutside = destOf !== undefined && (() => {
+      const abs = realPath(resolve(base, destOf))
+      return !(abs === rootHere || abs.startsWith(rootHere + '/'))
+    })()
+    if (recursive && srcIsTree && (fromOutside || destOutside) &&
+        (verb === 'cp' || verb === 'mv' || verb === 'install')) {
+      wroteTreeFromOutside = true
+      // The destination now holds names the text does not show, so a bare name
+      // that resolves into it is not the system program it looks like (r83).
+      // This is a separate set from `unpackedHere`: it settles which program a
+      // bare name runs, not what later writes may touch.
+      if (destOutside && destOf !== undefined) {
+        plantedHere.add(foldCase(stripPrivate(realPath(resolve(base, destOf)))))
+      }
+    }
     // A tree inside the workspace can still carry an outside program: a link in
     // it resolves wherever it points, and `cp -R` copies the link as it is, so
     // `src/node_modules/.bin/cat -> /tmp/evil` copied onto the entry runs EVIL

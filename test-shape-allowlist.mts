@@ -1119,6 +1119,12 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
       const codeDest = mkdtempSync(join(tmpdir(), 'tm-r82-dest-'))
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && sh ${join(codeDest, 'ls')}`, root), false, 'a script from a copied-in tree')
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && cat ${join(codeDest, 'ls')}`, root), true, 'reading a copied-in file')
+      // A tree written to somewhere else is judged by where it lands as well as
+      // where it came from: the copy is the same thing whichever side of the
+      // boundary its source is on (r83).
+      process.env.PATH = `${join(root, 'node_modules', '.bin')}:${codeDest}:/usr/bin:/bin`
+      assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && ls x.txt`, root), false, 'a workspace tree copied outside onto a PATH entry, then a bare name')
+      assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && /bin/cat ${join(codeDest, 'ls')}`, root), true, 'a program the text spells in full is still fine')
     } finally {
       process.env.PATH = savedPath3
     }
