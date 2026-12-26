@@ -1056,6 +1056,14 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     symlinkSync(join(root, 'node_modules', '.bin'), join(linkSrc, 'ext', 'a'))
     execFileSync('tar', ['-czf', join(outHome, 'o.tgz'), '-C', linkSrc, 'ext'])
     assert.equal(allowed(`cd ${root} && tar -xzf ${join(outHome, 'o.tgz')} -C ${outHome} && PATH=${outHome}/ext/a cat x.txt`, root), false, 'a PATH entry an archive filled with a link back')
+    // An outside directory that is a link onto the directory the archive filled
+    // opens into it, so the entry is judged by where it opens (r76).
+    const aliasHome = mkdtempSync(join(tmpdir(), 'tm-r76-alias-'))
+    mkdirSync(join(aliasHome, 'o'), { recursive: true })
+    writeFileSync(join(aliasHome, 'one.txt'), 'one\n')
+    execFileSync('tar', ['-czf', join(aliasHome, 'one.tgz'), '-C', aliasHome, 'one.txt'])
+    symlinkSync(join(aliasHome, 'o'), join(aliasHome, 'outer'))
+    assert.equal(allowed(`cd ${root} && tar -xzf ${join(aliasHome, 'one.tgz')} -C ${join(aliasHome, 'o')} && PATH=${aliasHome}/outer cat x.txt`, root), false, 'a PATH entry that is a link onto the unpacked directory')
     assert.equal(allowed('git status', root), true, 'git is not in the entry either')
     // The same line cannot plant the program and then run it by its bare name.
     assert.equal(allowed(`cd ${root} && ln -s /tmp/evil node_modules/.bin/cat && cat x.txt`, root), false, 'planted link')

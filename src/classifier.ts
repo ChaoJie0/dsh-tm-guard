@@ -10741,7 +10741,13 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       if (assignedPath !== null && assignedPath !== undefined) {
         for (const d of assignedPath.split(':')) {
           const dirKey = absKey(d === '' ? '.' : d, base)
-          if (createdAny.has(dirKey) || underUnpacked(dirKey) || !existsSync(dirKey)) {
+          // The entry is judged by where it opens as well: an outside directory
+          // that is a link onto one this command filled (`outer -> /tmp/o`)
+          // resolves into the unpacked directory even though the spelling does
+          // not (r76).
+          const dirReal = foldCase(stripPrivate(realPath(dirKey)))
+          if (createdAny.has(dirKey) || underUnpacked(dirKey) ||
+              createdAny.has(dirReal) || underUnpacked(dirReal) || !existsSync(dirKey)) {
             return refuse('a PATH this command assigns names a directory it just produced (or one that does not exist), so which program a bare name runs is not in the text')
           }
         }
