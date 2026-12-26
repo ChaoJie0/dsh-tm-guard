@@ -10882,7 +10882,8 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // so a name spelled that way lands where the check cannot see it — into a
     // PATH entry as easily as anywhere else. Any segment, not only a write: an
     // unpacker's `-C` writes too (r91).
-    if (rest.some((a) => /^~-(?:$|\/)/.test(a) || /^~[A-Za-z_][^/]*(?:$|\/)/.test(a))) {
+    if (rest.some((a) => /^~-(?:$|\/)/.test(a) || /^~[A-Za-z_][^/]*(?:$|\/)/.test(a) ||
+        /\$(?:\{OLDPWD\}|OLDPWD(?:[^\w]|$))/.test(a))) {
       return refuse('a path named with an OLDPWD or another account home cannot be read, so where it points is not settled (shape allow-list)')
     }
     const createdProgram = [...createdExec].some((p) => p.split('/').pop() === verb)
