@@ -1161,6 +1161,9 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     assert.equal(allowed(`cd ${plantTree} && cp -R plain_bin/. node_module\u017f && cat x.txt`, plantTree), false, 'the destination with the long s')
     assert.equal(allowed(`cd ${plantTree} && cp -R plain_bin/. node_modules && cat x.txt`, plantTree), false, 'the destination by its own name')
     assert.equal(allowed(`cd ${plantTree} && cp -R plain_bin/. sub && cat x.txt`, plantTree), true, 'the destination beside the entry')
+    // A destination the same command makes as a link (r66).
+    assert.equal(allowed(`cd ${plantTree} && ln -s node_modules tmlink && cp -R plain_bin/. tmlink && cat x.txt`, plantTree), false, 'a destination that is a link made here')
+    assert.equal(allowed(`cd ${plantTree} && ln -s docs tmok && mkdir -p dist_tm && cp -R plain/docs/. dist_tm`, plantTree), true, 'a tree copied to a directory made here')
     process.env.PATH = savedOwn
     // A program later in the same command writes what it likes, so the plain
     // tree is not enough when the command also runs one (r60).

@@ -10925,7 +10925,12 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     for (const n of createdList) {
       const k = absKey(n, base)
       if (!k) continue
-      if (recursive && srcIsTree && (verb === 'cp' || verb === 'mv' || verb === 'install') && unpacksOverPathEntry(k)) {
+      // The destination may be a link this same command makes: `ln -s
+      // node_modules link && cp -R plain/. link` names a directory that does
+      // not exist yet when the copy is judged, so the copy is judged on where
+      // the link will land (r66).
+      const kLand = synth.size > 0 ? expandSynth(k, synth) : k
+      if (recursive && srcIsTree && (verb === 'cp' || verb === 'mv' || verb === 'install') && unpacksOverPathEntry(kLand)) {
         // A tree the same command is still adding to is not the tree on disk: one
         // segment can put a link (or a copy) under `src/` and the next copy it
         // onto the entry, so what the copy carries is not what `carriesLink`
@@ -10934,11 +10939,11 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           const r = realPath(c)
           return srcTrees.some((t) => r === t || r.startsWith(`${t}/`))
         })
-        if (fromOutside || grownHere || ranProgram || !onlyPlumbing || srcTrees.some((t) => carriesLink(t, k))) {
+        if (fromOutside || grownHere || ranProgram || !onlyPlumbing || srcTrees.some((t) => carriesLink(t, kLand))) {
           return refuse(`this command copies a tree into ${k}, and a PATH entry inside the workspace is below it, so the copy may bring a program there`)
         }
       }
-      if (plantsIntoPath(k)) {
+      if (plantsIntoPath(kLand)) {
         return refuse(`${n} is written into a PATH entry inside the workspace, so a later segment runs it by its bare name`)
       }
       createdAny.add(k)
