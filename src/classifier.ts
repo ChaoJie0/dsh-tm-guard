@@ -10746,8 +10746,20 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           // resolves into the unpacked directory even though the spelling does
           // not (r76).
           const dirReal = foldCase(stripPrivate(realPath(dirKey)))
-          if (createdAny.has(dirKey) || underUnpacked(dirKey) ||
-              createdAny.has(dirReal) || underUnpacked(dirReal) || !existsSync(dirKey)) {
+          // `cp -R tree /tmp/x` makes `/tmp/x` and everything under it, and the
+          // archive's link rides along inside: the entry is a directory this
+          // command produced even when only its ancestor is in `createdAny`
+          // (r77).
+          const underCreated = (p2: string): boolean => {
+            const f = foldCase(p2)
+            for (const c of createdAny) {
+              const fc = foldCase(c)
+              if (f === fc || f.startsWith(`${fc}/`)) return true
+            }
+            return false
+          }
+          if (underCreated(dirKey) || underUnpacked(dirKey) ||
+              underCreated(dirReal) || underUnpacked(dirReal) || !existsSync(dirKey)) {
             return refuse('a PATH this command assigns names a directory it just produced (or one that does not exist), so which program a bare name runs is not in the text')
           }
         }

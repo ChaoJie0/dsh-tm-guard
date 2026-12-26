@@ -1064,6 +1064,13 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     execFileSync('tar', ['-czf', join(aliasHome, 'one.tgz'), '-C', aliasHome, 'one.txt'])
     symlinkSync(join(aliasHome, 'o'), join(aliasHome, 'outer'))
     assert.equal(allowed(`cd ${root} && tar -xzf ${join(aliasHome, 'one.tgz')} -C ${join(aliasHome, 'o')} && PATH=${aliasHome}/outer cat x.txt`, root), false, 'a PATH entry that is a link onto the unpacked directory')
+    // A tree the command copied is produced with everything under it, so an
+    // entry inside that copy is not the text's either (r77).
+    const treeHome = mkdtempSync(join(tmpdir(), 'tm-r77-tree-'))
+    mkdirSync(join(treeHome, 'srctree', 'sub'), { recursive: true })
+    symlinkSync(join(root, 'node_modules', '.bin'), join(treeHome, 'srctree', 'sub', 'cat'))
+    const treeDest = mkdtempSync(join(tmpdir(), 'tm-r77-dest-'))
+    assert.equal(allowed(`cd ${root} && cp -R ${treeHome}/srctree ${treeDest}/ && PATH=${treeDest}/srctree/sub cat x.txt`, root), false, 'a PATH entry under a directory the command copied')
     assert.equal(allowed('git status', root), true, 'git is not in the entry either')
     // The same line cannot plant the program and then run it by its bare name.
     assert.equal(allowed(`cd ${root} && ln -s /tmp/evil node_modules/.bin/cat && cat x.txt`, root), false, 'planted link')
