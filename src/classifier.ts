@@ -10531,6 +10531,11 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // back, then lowercasing finishes the fold.
   const foldCase = (p: string): string =>
     process.platform === 'darwin' ? p.normalize('NFKC').toLowerCase() : p
+  // A destination this same command creates as a link does not exist yet, so
+  // the spelled name says nothing: `ln -s node_modules link && tar -C link`
+  // writes the entry (r67). Where a write's destination is judged, the link the
+  // command recorded is followed to its landing first.
+  const landingOf = (p: string): string => (synth.size > 0 ? expandSynth(absKey(p, base), synth) : p)
   const plantsIntoPath = (k: string): boolean => {
     if (!k) return false
     const dirs = (pathDirs ??= inheritedWorkspacePathDirs(base, root).map(realPath))
@@ -10784,19 +10789,21 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           ? a.replace(/^--?[A-Za-z-]+=?/, '')
           : a.includes('=') && a.startsWith('--') ? a.slice(a.indexOf('=') + 1) : a
         if (!word || word.startsWith('-')) continue
-        if (plantsIntoPath(resolve(base, word))) {
+        if (plantsIntoPath(landingOf(resolve(base, word)))) {
           return refuse(`this command unpacks through ${word}, a PATH entry inside the workspace, so a later segment runs what it holds by its bare name`)
         }
       }
       for (const d of extractionTargets(rest, base, absKey, verb)) {
-        if (unpacksOverPathEntry(d)) {
+        const dLand = landingOf(d)
+        if (unpacksOverPathEntry(dLand)) {
           return refuse(`this command unpacks into ${d}, and a PATH entry inside the workspace is below it, so the archive may write a program there`)
         }
         // An archive unpacks whatever it holds, so the writing side has to judge
         // the directory it unpacks into as well: `tar -xzf evil.tgz -C
         // node_modules/.bin && cat x.txt` runs the archive's `cat` (r43).
-        if (plantsIntoPath(d)) return refuse(`this command unpacks into ${d}, a PATH entry inside the workspace, so a later segment runs what it holds by its bare name`)
+        if (plantsIntoPath(dLand)) return refuse(`this command unpacks into ${d}, a PATH entry inside the workspace, so a later segment runs what it holds by its bare name`)
         createdAny.add(d)
+        if (dLand !== d) createdAny.add(dLand)
       }
     }
     if (verb === 'git' && !baseKnown) {
