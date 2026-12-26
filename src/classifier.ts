@@ -10750,11 +10750,14 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           // archive's link rides along inside: the entry is a directory this
           // command produced even when only its ancestor is in `createdAny`
           // (r77).
+          // A directory the command made through a link is really made at the
+          // link's target, so both spellings of a created name count (r78).
           const underCreated = (p2: string): boolean => {
             const f = foldCase(p2)
             for (const c of createdAny) {
               const fc = foldCase(c)
-              if (f === fc || f.startsWith(`${fc}/`)) return true
+              const fr = foldCase(stripPrivate(realPath(c)))
+              if (f === fc || f.startsWith(`${fc}/`) || f === fr || f.startsWith(`${fr}/`)) return true
             }
             return false
           }
