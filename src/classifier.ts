@@ -10501,6 +10501,10 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // invisible to it; the text itself still names both halves (r15 RC2).
   const createdExec = new Set<string>()
   const createdAny = new Set<string>()
+  // Directories an archive was unpacked into by an earlier segment: the archive
+  // decides what is inside them, including links, and the text does not say. A
+  // later write under one lands wherever that link points (r70).
+  const unpackedHere = new Set<string>()
   // A name written into a PATH entry that sits inside the workspace is a program
   // the next segment can run by its bare name. The inherited PATH is judged by
   // the file that is there (r42), so the file has to be refused at the write —
@@ -10812,6 +10816,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         if (plantsIntoPath(dLand)) return refuse(`this command unpacks into ${d}, a PATH entry inside the workspace, so a later segment runs what it holds by its bare name`)
         createdAny.add(d)
         if (dLand !== d) createdAny.add(dLand)
+        unpackedHere.add(foldCase(dLand))
       }
     }
     if (verb === 'git' && !baseKnown) {
@@ -10945,6 +10950,18 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       // not exist yet when the copy is judged, so the copy is judged on where
       // the link will land (r66).
       const kLand = landingOf(k)
+      // `tar -xzf symparent.tar -C sub && cp -a rel sub/a/link && cp -R plain/. sub/a/link`
+      // is one command: the archive may bring `sub/a -> ..`, so the write lands in
+      // the root and the copy reaches the entry (r70).
+      if (unpackedHere.size > 0 && verb !== 'tar' && verb !== 'bsdtar' && verb !== 'gtar' &&
+          verb !== 'unzip' && verb !== '7z') {
+        const kf = foldCase(kLand)
+        for (const u of unpackedHere) {
+          if (kf === u || kf.startsWith(`${u}/`)) {
+            return refuse(`this command unpacks an archive here and then writes into the same directory, so a link the archive brought decides where the write lands`)
+          }
+        }
+      }
       if (recursive && srcIsTree && (verb === 'cp' || verb === 'mv' || verb === 'install') && unpacksOverPathEntry(kLand)) {
         // A tree the same command is still adding to is not the tree on disk: one
         // segment can put a link (or a copy) under `src/` and the next copy it

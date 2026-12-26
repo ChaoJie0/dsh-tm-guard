@@ -1177,6 +1177,10 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     symlinkSync('.', join(plantTree, 'tmsub'))
     assert.equal(allowed(`cd ${plantTree} && ln -s node_modules tmsub/tmlink70 && cp -R plain_bin/. tmsub/tmlink70 && cat x.txt`, plantTree), false, 'a destination under a link that lands in the root')
     assert.equal(allowed(`cd ${plantTree} && ln -s docs tmsub/tmlink71 && cp -R plain/docs/. tmsub/tmlink71`, plantTree), true, 'a destination under a link that lands beside the entry')
+    // What an archive brings is not in the text, links included, so a write into
+    // the directory it was unpacked into is refused (r70).
+    assert.equal(allowed(`cd ${plantTree} && tar -xzf pkg.tgz -C sub && cp -a x sub/a/link && cp -R plain_bin/. sub/a/link && cat x.txt`, plantTree), false, 'a write under a directory an archive was unpacked into')
+    assert.equal(allowed(`cd ${plantTree} && tar -xzf pkg.tgz -C sub && cp -R plain/docs/. dist_tm2`, plantTree), true, 'a write beside the unpacked directory')
     process.env.PATH = savedOwn
     // A program later in the same command writes what it likes, so the plain
     // tree is not enough when the command also runs one (r60).
