@@ -1139,6 +1139,10 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
       // where either points, so the destination is unsettled as well (r87).
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ~-/tm-r87-dest && ls x.txt`, root), false, 'a destination spelled with ~-')
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ~someone/tm-r87-dest && ls x.txt`, root), false, 'a destination spelled with ~user')
+      // `~` is HOME and `~+` is PWD, so a command that reassigns either moves
+      // what the tilde names too (r87).
+      assert.equal(allowed(`cd ${root} && HOME=${codeDest} && cp -R ${codeTree}/. ~/ && ls x.txt`, root), false, 'a ~ after HOME is reassigned')
+      assert.equal(allowed(`cd ${root} && PWD=${codeDest} && cp -R ${codeTree}/. ~+/ && ls x.txt`, root), false, 'a ~+ after PWD is reassigned')
       // A destination the text does settle keeps the precise reading: a bare name
       // that lands nowhere near the copy is still fine (r87).
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. ${codeDest}/ && /bin/cat x.txt`, root), true, 'a settled destination, spelled program')

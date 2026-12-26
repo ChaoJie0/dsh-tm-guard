@@ -11071,9 +11071,15 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       // account's home. Only the first is readable here, and only when the
       // command has not moved PWD itself (r86).
       let v = a
-      if (v === '~' || v.startsWith('~/')) v = homeDir + v.slice(1)
-      else if (v === '~+' || v.startsWith('~+/')) v = pinned('PWD') ? v : base + v.slice(2)
-      else if (v.startsWith('~') && (v === '~-' || v.startsWith('~-/') || !v.slice(1).startsWith('/'))) {
+      if (v === '~' || v.startsWith('~/')) {
+        // `~` is HOME, and this command may have moved HOME itself (r87).
+        if (pinned('HOME')) return { value: v, settled: false }
+        v = homeDir + v.slice(1)
+      } else if (v === '~+' || v.startsWith('~+/')) {
+        // `~+` is PWD, and a command that reassigns PWD moves it (r86/r87).
+        if (pinned('PWD')) return { value: v, settled: false }
+        v = base + v.slice(2)
+      } else if (v.startsWith('~')) {
         // `~-` is OLDPWD and `~user` is another account's home: neither is
         // readable here, and the text cannot say where they point (r87).
         return { value: v, settled: false }
