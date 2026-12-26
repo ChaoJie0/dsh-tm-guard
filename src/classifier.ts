@@ -11010,8 +11010,21 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // adds `x` just as `chmod +x` does (r17 A12).
     // A link out of the workspace carries the workspace file's inode with it, so
     // a later call can run that inode by an outside name (r18 N5c).
+    // A copy of a source that is itself a link puts a link at the destination:
+    // `cp -a sym link && cp -R plain/. link` writes the entry through `link`,
+    // which did not exist when the copy was judged (r68). The link's text is the
+    // source's own text, read against the landing's directory.
+    const linkTextOf = (a: string): string | null => {
+      if (a === '--' || a.startsWith('-') || !a) return null
+      const k = absKey(a, base)
+      const st = lstatSync(k, { throwIfNoEntry: false })
+      if (!st?.isSymbolicLink()) return null
+      try { return readlinkSync(k) } catch { return null }
+    }
+    const copiesALink = (verb === 'cp' || verb === 'install' || verb === 'mv') &&
+      rest.some((a) => linkTextOf(a) !== null)
     const linksWhatItNames = verb === 'ln' || verb === 'link' ||
-      ((verb === 'cp' || verb === 'install') && copyCreatesLink(rest))
+      ((verb === 'cp' || verb === 'install') && copyCreatesLink(rest)) || copiesALink
     if (linksWhatItNames && rest.length > 0) {
       const operands = rest.filter((a) => a !== '--' && !a.startsWith('-'))
       const rootAbs = resolve(root)
@@ -11054,8 +11067,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           // text relative to the link's own directory: `ln -s config .git/alias`
           // names `.git/config`, not `<cwd>/config` (r22 N1).
           const linkDir = landing.slice(0, landing.lastIndexOf('/')) || '/'
-          const linkTarget = symbolic
-            ? (src.startsWith('/') ? stripPrivate(collapseDotDot(src)) : stripPrivate(collapseDotDot(`${linkDir}/${src}`)))
+          const srcText = symbolic ? src : linkTextOf(src)
+          const linkTarget = srcText !== null
+            ? (srcText.startsWith('/') ? stripPrivate(collapseDotDot(srcText)) : stripPrivate(collapseDotDot(`${linkDir}/${srcText}`)))
             : resolveLanding(absKey(src, base), synth)
           // The name may sit inside a directory that is itself a link — one the
           // command made (`tmp -> .git`, then `ln -sf x tmp`) or one that was

@@ -1167,6 +1167,11 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     // Unpacking into a link the same command makes is judged by its landing (r67).
     assert.equal(allowed(`cd ${plantTree} && ln -s node_modules tmtar && tar -xzf pkg.tgz -C tmtar`, plantTree), false, 'an unpack into a link made here')
     assert.equal(allowed(`cd ${plantTree} && ln -s plain/docs tmok2 && tar -xzf pkg.tgz -C tmok2`, plantTree), true, 'an unpack into a link that lands beside the entry')
+    // A copy of a source that is itself a link puts that link at the destination (r68).
+    const linkHome = mkdtempSync(join(tmpdir(), 'tm-r68-link-'))
+    symlinkSync(join(plantTree, 'node_modules'), join(linkHome, 'sym'))
+    assert.equal(allowed(`cd ${plantTree} && cp -a ${linkHome}/sym tmlink68 && cp -R plain_bin/. tmlink68 && cat x.txt`, plantTree), false, 'a destination that is a link copied in')
+    assert.equal(allowed(`cd ${plantTree} && install ${linkHome}/sym tmlink69 && cp -R plain_bin/. tmlink69 && cat x.txt`, plantTree), false, 'a destination that is a link installed in')
     process.env.PATH = savedOwn
     // A program later in the same command writes what it likes, so the plain
     // tree is not enough when the command also runs one (r60).
