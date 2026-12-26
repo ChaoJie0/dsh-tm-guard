@@ -10771,11 +10771,15 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         const dirPath = d === '' ? base : isAbsolute(d) ? d : resolve(base, d)
         const dk = stripPrivate(dirPath.replace(/\/+$/, ''))
         const dkReal = foldCase(stripPrivate(realPath(dk)))
+        // A link that dangles now and is filled in by this same command: the
+        // spelling of the target is in its text, so it is read lexically (r81).
+        const dkLex = foldCase(stripPrivate(resolveLinksLexical(dk)))
         // A directory this command produced comes earlier in PATH than the
         // system one, and the file lands there only at run time: the trusted
         // hit behind it settles nothing (r79).
         if (underCreatedAny(dk) || underUnpacked(dk) ||
-            underCreatedAny(dkReal) || underUnpacked(dkReal)) {
+            underCreatedAny(dkReal) || underUnpacked(dkReal) ||
+            underCreatedAny(dkLex) || underUnpacked(dkLex)) {
           producedBefore = true
         }
         if (lstatSync(join(dirPath, word), { throwIfNoEntry: false })) { hit = dirPath; break }

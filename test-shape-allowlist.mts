@@ -1102,6 +1102,18 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
     } finally {
       process.env.PATH = savedPath2
     }
+    // The link may dangle now and be filled by this same command: the text of
+    // its target is still read, so the entry is the directory the command makes
+    // (r81).
+    const dangling = mkdtempSync(join(tmpdir(), 'tm-r81-dangle-'))
+    symlinkSync(join(dangling, 'later'), join(dangling, 'alias'))
+    const savedPath3 = process.env.PATH
+    try {
+      process.env.PATH = `${join(root, 'node_modules', '.bin')}:${join(dangling, 'alias')}:/usr/bin:/bin`
+      assert.equal(allowed(`cd ${root} && mkdir -p ${dangling}/later && tar -xzf ${join(outHome, 'o.tgz')} -C ${dangling}/later && cat x.txt`, root), false, 'a PATH link that dangles now and is filled here')
+    } finally {
+      process.env.PATH = savedPath3
+    }
     assert.equal(allowed('git status', root), true, 'git is not in the entry either')
     // The same line cannot plant the program and then run it by its bare name.
     assert.equal(allowed(`cd ${root} && ln -s /tmp/evil node_modules/.bin/cat && cat x.txt`, root), false, 'planted link')
