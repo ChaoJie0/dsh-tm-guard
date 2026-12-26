@@ -10693,9 +10693,11 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // elsewhere; reading them literally let a copy into a PATH entry go unseen
     // (`cp -R src/. $PWD/dest`) (r90).
     let q = p
-    q = q.replace(/\$\{?PWD\}?/g, at).replace(/\$\{?HOME\}?/g, homedir())
+    // `$HOME` is the environment value: with no HOME the shell expands it to an
+    // empty string, so `$HOME/tmp` is `/tmp`, not the account's home (r95).
+    q = q.replace(/\$\{?PWD\}?/g, at).replace(/\$\{?HOME\}?/g, process.env.HOME ?? '')
     if (q === '~+' || q.startsWith('~+/')) q = at + q.slice(2)
-    if (q === '~' || q.startsWith('~/')) q = (homedir()) + q.slice(1)
+    if (q === '~' || q.startsWith('~/')) q = homedir() + q.slice(1)
     const abs = q.startsWith('/') ? q : `${at.replace(/\/+$/, '')}/${q}`
     return stripPrivate(collapseDotDot(abs)).replace(/\/+$/, '')
   }
@@ -11111,7 +11113,8 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         // readable here, and the text cannot say where they point (r87).
         return { value: v, settled: false }
       }
-      if (!pinned('HOME')) v = v.replace(/\$\{?HOME\}?/g, homeDir)
+      // `$HOME` with no HOME is the empty string in the shell (r95).
+      if (!pinned('HOME')) v = v.replace(/\$\{?HOME\}?/g, process.env.HOME ?? '')
       if (!pinned('PWD')) v = v.replace(/\$\{?PWD\}?/g, base)
       return { value: v, settled: !v.includes('$') }
     }

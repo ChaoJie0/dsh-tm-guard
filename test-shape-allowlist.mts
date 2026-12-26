@@ -1172,6 +1172,12 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
           allowed(`cd ${root} && cp -R ${codeTree}/. ${homedir()}/tm-r94 && ls x.txt`, root),
           'a ~ with HOME unset names the same directory as the spelled home',
         )
+        // `$HOME` is the empty string then, so `$HOME/tmp` is `/tmp` (r95).
+        assert.equal(
+          allowed(`cd ${root} && cp -R ${codeTree}/. $HOME/tm-r95 && ls x.txt`, root),
+          allowed(`cd ${root} && cp -R ${codeTree}/. /tm-r95 && ls x.txt`, root),
+          'a $HOME with HOME unset is the empty string, as in the shell',
+        )
       } finally {
         if (savedHome !== undefined) process.env.HOME = savedHome
       }
