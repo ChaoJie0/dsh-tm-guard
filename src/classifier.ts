@@ -11405,7 +11405,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         if (moves.length === 1 && !moves[0].startsWith('-') && !/^[+-]\d+$/.test(moves[0]) &&
             !moves[0].includes('$') && !/[*?[]/.test(moves[0])) {
           const t = moves[0].startsWith('~') && homeKnown ? moves[0].replace(/^~/, home) : moves[0]
-          if (t.startsWith('/') || !moves[0].startsWith('~')) {
+          // `pushd` changes directory the way `cd` does, CDPATH search included (r89).
+          const direct = t.startsWith('/') || t === '.' || t === '..' || t.startsWith('./') || t.startsWith('../')
+          if ((t.startsWith('/') || !moves[0].startsWith('~')) && !(cdpathSet(rawCommand) && !direct)) {
             base = t.startsWith('/') ? collapseDotDot(t) : collapseDotDot(`${base}/${t}`)
             baseKnown = true
           }
@@ -11455,7 +11457,11 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
           // either inherited or assigned by this text; neither is read here, so a
           // relative target no longer says where the shell goes (r88).
           const cdpath = cdpathSet(rawCommand)
-          const cdpathWins = cdpath && !target.startsWith('/') && !target.startsWith('.')
+          // Bash skips CDPATH only for an absolute name, or one whose first
+          // component is `.` or `..` — `.foo` is not that (r89).
+          const direct = target.startsWith('/') || target === '.' || target === '..' ||
+            target.startsWith('./') || target.startsWith('../')
+          const cdpathWins = cdpath && !direct
           if (cdpathWins) {
             baseKnown = false
           } else {
