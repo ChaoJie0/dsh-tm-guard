@@ -1131,6 +1131,10 @@ test('r42 an inherited PATH entry in the workspace counts only when the file is 
       process.env.PATH = `${join(root, 'node_modules', '.bin')}:${join(process.env.HOME ?? '/tmp', 'tm-r84-dest')}:/usr/bin:/bin`
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. $HOME/tm-r84-dest && ls x.txt`, root), false, 'a destination spelled with $HOME')
       assert.equal(allowed(`cd ${root} && cp -R ${codeTree}/. $SOMEWHERE/tm-r84-dest && ls x.txt`, root), false, 'a destination the text does not settle')
+      // `PWD=` moves what `$PWD` means, so the text no longer says where the copy
+      // lands and the destination counts as across the boundary (r85).
+      process.env.PATH = `${join(root, 'node_modules', '.bin')}:${codeDest}:/usr/bin:/bin`
+      assert.equal(allowed(`cd ${root} && PWD=${codeDest} && cp -R ${codeTree}/. $PWD/ && ls x.txt`, root), false, 'a $PWD the command reassigns')
     } finally {
       process.env.PATH = savedPath3
     }

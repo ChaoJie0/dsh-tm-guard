@@ -10628,6 +10628,9 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
   // does not show, links included: after that, a bare name's winner is decided
   // by the tree, not by the text (r79).
   let wroteTreeFromOutside = false
+  // Where a tree that crossed the boundary landed is not in the text: a bare
+  // name may be the copy's own program whatever PATH entry it comes from (r85).
+  let destUnknown = false
   // A program the same command runs writes what it likes, and the text does not
   // say where: `cp -R plain/. .` onto a PATH entry followed by `bash write.sh`,
   // `node …` or `tclsh …` that links an outside program there is one call
@@ -10793,7 +10796,7 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
         }
         if (lstatSync(join(dirPath, word), { throwIfNoEntry: false })) { hit = dirPath; break }
       }
-      if (hit === null || producedBefore || !trustedSystemDir(hit)) {
+      if (hit === null || producedBefore || destUnknown || !trustedSystemDir(hit)) {
         return refuse('this command unpacks an archive or copies a tree from outside and then runs a bare name, so which program that name runs is not in the text')
       }
     }
@@ -11038,10 +11041,18 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // `$HOME/dest`, `~/dest` and `$PWD/x` are where the shell puts things, and a
     // destination the text cannot settle is treated as across the boundary: no
     // reading of it at this moment says where the copy lands (r84).
+    // `PWD=/tmp/x` or `HOME=/tmp/y` earlier in the same command moves what those
+    // names mean, and `$PWD`/`$HOME` in the text then no longer say where the
+    // copy lands: `PWD=/tmp/home && cp -R src/. $PWD/dest` writes outside while
+    // the expansion here still says inside (r85). Such a name is left unexpanded,
+    // which makes the destination unsettled.
+    const pinned = (name: string): boolean =>
+      new RegExp('(^|[\\s;&|()])' + name + '=').test(rawCommand)
     const homeDir = process.env.HOME ?? '/root'
     const expandPath = (a: string): { value: string; settled: boolean } => {
       let v = a === '~' || a.startsWith('~/') ? homeDir + a.slice(1) : a
-      v = v.replace(/\$\{?HOME\}?/g, homeDir).replace(/\$\{?PWD\}?/g, base)
+      if (!pinned('HOME')) v = v.replace(/\$\{?HOME\}?/g, homeDir)
+      if (!pinned('PWD')) v = v.replace(/\$\{?PWD\}?/g, base)
       return { value: v, settled: !v.includes('$') }
     }
     const srcOf = (a: string): string => {
@@ -11063,10 +11074,10 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
     // there (r83). What the copy puts there is not in the text, so the
     // destination is judged as well as the source.
     const destOf = rest.filter((a) => !a.startsWith('-')).slice(-1)[0]
-    const destOutside = destOf !== undefined && (() => {
-      const e = expandPath(destOf)
-      if (!e.settled) return true
-      const abs = realPath(resolve(base, e.value))
+    const destExpanded = destOf === undefined ? null : expandPath(destOf)
+    const destOutside = destExpanded !== null && (() => {
+      if (!destExpanded.settled) return true
+      const abs = realPath(resolve(base, destExpanded.value))
       return !(abs === rootHere || abs.startsWith(rootHere + '/'))
     })()
     if (recursive && srcIsTree && (fromOutside || destOutside) &&
@@ -11076,9 +11087,14 @@ function checkShapeGate(rawCommand: string, baseDir: string, root: string): Clas
       // that resolves into it is not the system program it looks like (r83).
       // This is a separate set from `unpackedHere`: it settles which program a
       // bare name runs, not what later writes may touch.
-      if (destOutside && destOf !== undefined) {
-        const e = expandPath(destOf)
-        if (e.settled) plantedHere.add(foldCase(stripPrivate(realPath(resolve(base, e.value)))))
+      if (destOutside) {
+        if (destExpanded !== null && destExpanded.settled) {
+          plantedHere.add(foldCase(stripPrivate(realPath(resolve(base, destExpanded.value)))))
+        } else {
+          // Unsettled: any PATH entry could be the one the copy fills, so no bare
+          // name after it can be trusted (r85).
+          destUnknown = true
+        }
       }
     }
     // A tree inside the workspace can still carry an outside program: a link in
