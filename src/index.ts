@@ -477,7 +477,7 @@ export function isAutoInitSafe(dir: string, cwd: string): boolean {
     // cwd itself is canonical; keep the lexical form.
   }
   if (!(real === cwdReal || real.startsWith(cwdReal + '/'))) return false
-  // Note: a normal project lives under the home (e.g. ~/Self_Work/proj) and
+  // Note: a normal project lives under the home (e.g. ~/work/proj) and
   // must still be auto-initialized, so the home subtree is NOT blanket-banned
   // here. A symlink that escapes the session cwd into the home tree is
   // rejected by the canonical insideWorkspace boundary before this is called.

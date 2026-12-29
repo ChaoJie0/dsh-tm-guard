@@ -4,6 +4,29 @@ All notable changes to dsh-tm-guard will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-29
+
+Compatibility release: no gate rule changed, the plugin now loads on dsh 0.4.x.
+
+### Added
+- **DSH 0.4.x support.** `engines.dsh` and the `@deepseek-ai/dsh-tools` peer
+  range also admit `>=0.4.0-0 <0.5.0-0` (rc, alpha and stable on the 0.4 line).
+  Nothing in the gate needed a code change: `defineTool`, `PreToolDecision`,
+  `ToolExecution` and the `tools/pre-execute` waterfall signature are identical
+  in `dsh-tools` 0.3.0-rc.5 and 0.4.0-rc.1, and the build now compiles against
+  `dsh-tools@0.4.0-rc.1` + `cordis@4.3.0` (the pair dsh 0.4 ships) to keep that
+  true. Verified in an isolated profile on dsh `0.4.0-rc.1`: loads without a
+  `compatibility.json` exemption and the pre-execute gate denies as before.
+- **0.4 line in the peer matrix.** `verify:peer` now asserts 0.4.0-0 /
+  0.4.0-alpha.1 / 0.4.0-rc.1 / 0.4.0-rc.2 / 0.4.0 / 0.4.9 must match and
+  0.5.0-0 / 0.5.0 must not — 30 expectations, all met.
+
+### Security
+- **Username removed from the shipped CHANGELOG example.** The "glued to a
+  suffix" example spelled `/Users/zer)o`, which folds back to the maintainer's
+  account name; it now uses a neutral placeholder. The same cleanup drops
+  `~/Self_Work/proj` from a source comment (the bundled `lib/` copy too).
+
 ## [0.3.0] - 2026-12-24
 
 Version now tracks the DSH line it is verified against: 0.3.0 is the first
@@ -531,7 +554,7 @@ release that runs on dsh 0.3.x, and it still runs on 0.1.x and 0.2.x.
   string. A path position that cannot be resolved statically is now
   `unknown` (deny), while an explicit sensitive-path hit keeps its own reason.
 - **The same two classes, closed further (second review round).** A substitution
-  glued to a suffix (`cat $(echo /Users/zer)o/.ssh/id_rsa`), a literal binding
+  glued to a suffix (`cat $(echo /home/some)one/.ssh/id_rsa`), a literal binding
   followed by a bare variable (`F=/x/.ssh/id_rsa; cat $F`, `export` included),
   and a bare environment variable used as a reader argument or redirection
   target (`cat $SSH_KEY`, `echo hi > $OUT`) are all resolvable-to-unknown and

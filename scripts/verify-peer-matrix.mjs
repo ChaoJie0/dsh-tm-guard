@@ -46,10 +46,16 @@ const MATRIX = [
   ['0.3.0-rc.5', true],  // dsh 0.3.0-rc.5, verified in an isolated profile
   ['0.3.0',      true],  // stable 0.3.0
   ['0.3.9',      true],  // upper 0.3.x boundary
+  // 0.4.x line (current host, live-smoked on 0.4.0-rc.1)
+  ['0.4.0-0',      true],  // prerelease boundary of segment 7
+  ['0.4.0-alpha.1', true], // earlier 0.4.0 alpha, same tools API surface
+  ['0.4.0-rc.1',   true],  // dsh 0.4.0-rc.1, verified in an isolated profile
+  ['0.4.0-rc.2',   true],  // npm next tag on the 0.4 line
+  ['0.4.0',        true],  // stable 0.4.0
+  ['0.4.9',        true],  // upper 0.4.x boundary
   // must NOT match
-  ['0.4.0-0',      false], // next major line, prerelease boundary
-  ['0.4.0-alpha.1', false], // next major line, not verified
-  ['0.4.0',        false], // next major line
+  ['0.5.0-0',      false], // next major line, prerelease boundary
+  ['0.5.0',        false], // next major line
   ['1.0.0',        false],
   ['0.0.9',        false],
 ]
