@@ -4,9 +4,11 @@ All notable changes to dsh-tm-guard will be documented in this file.
 
 ## [Unreleased]
 
-## [0.3.1] - 2026-12-29
+## [0.4.0] - 2026-12-29
 
-Compatibility release: no gate rule changed, the plugin now loads on dsh 0.4.x.
+Version now tracks the DSH line it is verified against: 0.4.0 is the first
+release that runs on dsh 0.4.x, and it still runs on 0.1.x, 0.2.x and 0.3.x.
+No gate rule changed.
 
 ### Added
 - **DSH 0.4.x support.** `engines.dsh` and the `@deepseek-ai/dsh-tools` peer
