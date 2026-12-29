@@ -15,8 +15,13 @@ Compatibility release: no gate rule changed, the plugin now loads on dsh 0.4.x.
   `ToolExecution` and the `tools/pre-execute` waterfall signature are identical
   in `dsh-tools` 0.3.0-rc.5 and 0.4.0-rc.1, and the build now compiles against
   `dsh-tools@0.4.0-rc.1` + `cordis@4.3.0` (the pair dsh 0.4 ships) to keep that
-  true. Verified in an isolated profile on dsh `0.4.0-rc.1`: loads without a
-  `compatibility.json` exemption and the pre-execute gate denies as before.
+  true. Live smoke on dsh `0.4.0-rc.1` (node v24.24.0, isolated `DSH_HOME`,
+  isolated profile with `dsh-base` + `dsh-web-app` `0.4.0-rc.1`, isolated cwd):
+  `[tm-guard] Loaded` with no `compatibility.json` exemption; `tm_status`
+  returns the status report; a benign `ls -a` in the workspace completes; and
+  `bash` -> `cat ~-/README.md` is refused by the gate —
+  `BLOCKED (unknown ... a path named with an OLDPWD or another account home
+  cannot be read ... (shape allow-list))`.
 - **0.4 line in the peer matrix.** `verify:peer` now asserts 0.4.0-0 /
   0.4.0-alpha.1 / 0.4.0-rc.1 / 0.4.0-rc.2 / 0.4.0 / 0.4.9 must match and
   0.5.0-0 / 0.5.0 must not — 30 expectations, all met.
